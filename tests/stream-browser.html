@@ -1,0 +1,69 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Streaming Chat Completions in Chrome</title>
+<iframe id="app" src="/index.html" style="width:96vw;height:85vh"></iframe>
+<pre id="result" data-result="pending"></pre>
+<script type="module">
+const frame = document.querySelector("#app"), out = document.querySelector("#result");
+const check = (ok, msg) => { if (!ok) throw Error(msg); };
+function finish(value) {
+  out.textContent = JSON.stringify(value);
+  out.dataset.result = btoa(Array.from(new TextEncoder().encode(out.textContent), b => String.fromCharCode(b)).join(""));
+}
+try {
+  if (!frame.contentWindow.AgenticForgeDeclarativeRuntime) await new Promise(r => frame.addEventListener("load", r, { once: true }));
+  const runtime = frame.contentWindow.AgenticForgeDeclarativeRuntime, doc = frame.contentDocument;
+  await runtime.ready;
+  const el = id => doc.getElementById(id);
+  el("quantityInput").value = "3";
+  el("llmApiKeyInput").value = "T13_PRIVATE_KEY"; el("saveSettingsBtn").click();
+  el("promoCodeInput").value = "T13_PRIVATE_FORM"; el("sandboxInput").value = "T13_PRIVATE_HISTORY";
+  doc.cookie = "private=T13_PRIVATE_COOKIE; SameSite=Lax; Path=/";
+  doc.querySelector('[data-p4tab="otari"]').click();
+  const dialog = el("peerConsentModalBackdrop"), run = el("runStreamDemo"), partial = el("streamPartial");
+  let step = 0, scenario, error;
+  new MutationObserver(() => {
+    if (!dialog.open) return;
+    const approve = el("peerApproveBtn"), detail = el("peerModalPayloadPre").textContent;
+    approve.click();
+    if (!dialog.open || detail.includes("T13_PRIVATE")) { error = "Consent boundary"; el("peerRejectBtn").click(); return; }
+    approve.focus(); out.dataset.step = "peer-" + ++step;
+  }).observe(dialog, { attributes: true, attributeFilter: ["open"] });
+  const samples = [], cases = {};
+  new MutationObserver(() => {
+    if (!partial.textContent || !run.disabled) return;
+    if (scenario === "page") {
+      samples.push(partial.textContent);
+      if (partial.textContent === "Seleção ") fetch("/tests/stream-observed", { method: "POST" }).catch(() => {});
+    }
+    if (scenario === "cancel") el("cancelStreamDemo").click();
+  }).observe(partial, { childList: true, characterData: true, subtree: true });
+  for (const [key, code] of Object.entries({ page: null, delegate: null, mcp: null, cancel: "CANCELLED",
+    incomplete: "STREAM_TRUNCATED", write: "WRITE_TOOL_NOT_ALLOWED", timeout: "TIMEOUT" })) {
+    scenario = key; el("streamScenario").value = key;
+    const done = new Promise(resolve => {
+      const observer = new MutationObserver(() => { if (!run.disabled) { observer.disconnect(); resolve(); } });
+      observer.observe(run, { attributes: true, attributeFilter: ["disabled"] });
+    });
+    run.click(); await done;
+    const result = JSON.parse(el("streamResult").textContent);
+    check(!error && !JSON.stringify(result).includes("T13_PRIVATE"), error || "Private value in result");
+    const types = result.trace?.map(e => e.type) ?? [];
+    check(!result.trace || !JSON.stringify(result.trace).includes("<em>"), "Model output in trace");
+    if (code) {
+      check(code === result.code && !types.includes("tool.requested") && !types.includes("loop.completed"), key + " " + JSON.stringify(result));
+      if (key === "cancel" || key === "timeout") check(types.includes(key === "cancel" ? "llm.stream.cancelled" : "llm.stream.failed"), "Missing terminal event");
+    } else {
+      check(types.includes("llm.stream.tool_call.completed") && types.includes("tool.completed") && types.at(-1) === "loop.completed", key + " " + JSON.stringify(result));
+      check(partial.textContent === result.content && !partial.children.length, "Unsafe or incomplete preview");
+      if (key === "page") check(samples.includes("Seleção ") && result.content.includes("3 unidades") && result.content.includes("<em>demo</em>")
+        && result.trace.filter(e => e.type === "llm.stream.completed").at(-1).chunks >= 2, "No incremental result");
+      if (key === "delegate") check(types.includes("agent.delegated"), "Missing delegation");
+      if (key === "mcp") check(types.includes("mcp.tool.completed") && result.content.includes("VoltEdge Demo · USD"), "Missing MCP return");
+    }
+    cases[key] = key === "page" ? result : { code: result.code, content: result.content, types, budget: result.budget };
+  }
+  check(el("promoCodeInput").value === "T13_PRIVATE_FORM" && el("quantityInput").value === "3", "Unexpected mutation");
+  finish({ cases, samples, reviews: step });
+} catch (error) { finish({ error: error.message }); }
+</script>

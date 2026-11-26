@@ -1,0 +1,76 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>VoltEdge quote browser test</title>
+<iframe id="app" src="/index.html"></iframe>
+<pre id="result" data-result="pending">Running</pre>
+<script type="module">
+  const result = document.getElementById("result");
+  const frame = document.getElementById("app");
+  function check(condition, message) { if (!condition) throw new Error(message); }
+  function publish(value) {
+    result.textContent = JSON.stringify(value, null, 2);
+    result.dataset.result = btoa(Array.from(new TextEncoder().encode(result.textContent), b => String.fromCharCode(b)).join(""));
+  }
+  try {
+    if (!frame.contentWindow.AgenticForgeDeclarativeRuntime) {
+      await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+    }
+    const app = frame.contentWindow;
+    await app.AgenticForgeDeclarativeRuntime.ready;
+    const doc = frame.contentDocument;
+    const root = doc.querySelector("#authorizedVoltEdgeHost > #techStoreRoot");
+    const quantity = root.querySelector("#quantityInput");
+    const promo = root.querySelector("#promoCodeInput");
+    const status = root.querySelector("#livePreviewStatus");
+    const start = doc.querySelector('[data-loop-scenario="quote"]');
+    const dialog = doc.getElementById("quoteConsent");
+    const display = doc.getElementById("mockLoopResult");
+    const proposals = [];
+    let decision = "deny";
+    let grants = 0;
+    app.confirm = () => { grants++; return true; };
+    const watcher = new MutationObserver(() => {
+      if (!dialog.open) return;
+      const [action, destination, args, expected, id] = dialog.querySelector("pre").textContent.split("\n");
+      result.textContent = decision + " " + action;
+      proposals.push({ action, destination, args: JSON.parse(args), expected, id,
+        beforeQuantity: quantity.value, beforePromoPresent: Boolean(promo.value) });
+      const button = decision === "cancel" ? doc.getElementById("cancelQuoteConsent")
+        : dialog.querySelector('button[value="' + decision + '"]');
+      button.click();
+    });
+    watcher.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+    async function run() {
+      const done = new Promise(resolve => {
+        const observer = new MutationObserver(() => {
+          if (!start.disabled) { observer.disconnect(); resolve(); }
+        });
+        observer.observe(start, { attributes: true, attributeFilter: ["disabled"] });
+      });
+      start.click();
+      await done;
+      return display.textContent;
+    }
+    const refused = await run();
+    check(refused.startsWith("CONSENT_DENIED") && quantity.value === "1" && promo.value === "", "Refusal changed the form or failed to halt");
+    decision = "cancel";
+    const cancelled = await run();
+    check(cancelled.startsWith("CANCELLED") && quantity.value === "1" && promo.value === "", "Cancellation changed the form or failed to halt");
+    decision = "approve";
+    const output = await run();
+    watcher.disconnect();
+    const parts = output.match(/^([^\n]+)\n(\[[\s\S]*?\n\])\n(\[[\s\S]*\])$/);
+    check(parts && parts[1] === "Verified quote: 2 units, promo applied, USD 478.40.", output);
+    const trace = JSON.parse(parts[2]), receipts = JSON.parse(parts[3]);
+    check(grants === 3 && proposals.length === 5, "Expected three inference grants and five reviewed actions across the runs");
+    check(receipts.length === 3 && receipts.every((r, i) => r.final_state === "verified_success"
+      && r.consent === "approved" && r.request_id === proposals[i + 2].id && r.destination === proposals[i + 2].destination), "Receipt mismatch");
+    check(proposals[2].args.value === "2" && proposals[2].beforeQuantity === "1"
+      && proposals[3].args.value === "OPENWEB26" && !proposals[3].beforePromoPresent
+      && proposals[4].beforePromoPresent && proposals[4].beforeQuantity === "2", "Unexpected inputs before confirmation");
+    check(trace.at(-1).type === "loop.completed" && quantity.value === "2" && promo.value === "OPENWEB26", "Form mismatch");
+    check(status.textContent.endsWith(" | Total: $478.40") && status.dataset.quoteRevision === "1", "Quote was stale or repeated");
+    check(!JSON.stringify([trace, receipts]).includes("OPENWEB26"), "Promo leaked into audit data");
+    publish({ answer: parts[1], refusal: "CONSENT_DENIED", cancellation: "CANCELLED", observedBanner: status.textContent, trace, receipts });
+  } catch (error) { publish({ error: error.message }); }
+</script>

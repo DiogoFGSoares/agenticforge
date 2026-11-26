@@ -99,34 +99,9 @@ window.RegisteredSiteActions = {
   // [IRREVERSIBLE / HIGH-RISK WRITE] A(e_i)=0.91 | R(e_i)=0.95 >= 0.65
   exec_submit_purchase_checkout: {
     name: "exec_submit_purchase_checkout",
-    purpose: "Authorize & Place Order",
+    purpose: "Record a local demo checkout without payment",
     effect: "irreversible_write",
     requiresConfirmation: true,
-    handler: async function(params = {}) {
-      const requestId = "req_af_" + Math.floor(10000 + Math.random() * 89999);
-      const approved = await window.AgenticForgeHITL.requestConfirmation({
-        requestId: requestId,
-        toolName: "exec_submit_purchase_checkout",
-        agentName: "Critical_Action_Specialist",
-        riskScore: 0.95,
-        selector: "#checkoutOrderBtn",
-        payload: params
-      });
-      if (!approved) {
-        return { status: "fail_closed_user_denied", request_id: requestId, selector: "#checkoutOrderBtn" };
-      }
-      const el = document.querySelector("#checkoutOrderBtn");
-      if (el) el.click();
-      return {
-        status: "verified_business_outcome",
-        action_receipt: {
-          request_id: requestId,
-          origin: window.location.origin || "caller://sandbox",
-          executed_action: "exec_submit_purchase_checkout",
-          timestamp: new Date().toISOString()
-        },
-        snapshot: window.getPageState()
-      };
-    }
+    handler: (args = {}, requestId) => window.AgenticForgeDeclarativeRuntime.requestDemoCheckout(args, requestId)
   }
 };

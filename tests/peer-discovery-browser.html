@@ -1,0 +1,87 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Peer discovery with two loopback origins</title>
+<iframe id="app" src="/index.html" style="width:95vw;height:85vh"></iframe>
+<pre id="result" data-result="pending">Running</pre>
+<script type="module">
+  const frame = document.querySelector("#app"), output = document.querySelector("#result");
+  function check(value, message) { if (!value) throw new Error(message); }
+  function publish(value) {
+    output.textContent = JSON.stringify(value);
+    output.dataset.result = btoa(Array.from(new TextEncoder().encode(output.textContent), b => String.fromCharCode(b)).join(""));
+  }
+  try {
+    if (!frame.contentWindow.AgenticForgeDeclarativeRuntime) await new Promise(r => frame.addEventListener("load", r, { once: true }));
+    const app = frame.contentWindow, doc = app.document, runtime = app.AgenticForgeDeclarativeRuntime;
+    const caller = await runtime.ready, executor = runtime.executor;
+    const origin = new URL(caller.links.networks.voltedge_hardware_store.worldwide_agentic_web_peer).origin;
+    check(origin !== location.origin, "Fixture origins coincide");
+    doc.querySelector("#llmModelInput").value = "caller-test-model";
+    doc.querySelector("#llmEndpointInput").value = location.origin + "/mock/v1/chat/completions";
+    doc.querySelector("#llmApiKeyInput").value = "T10_PRIVATE_FAKE_BYOK";
+    doc.querySelector("#saveSettingsBtn").click();
+    doc.cookie = "session=T10_PRIVATE_COOKIE; Path=/; SameSite=Lax";
+    doc.querySelector("#sandboxInput").value = "T10_PRIVATE_HISTORY";
+    doc.querySelector("#promoCodeInput").value = "T10_PRIVATE_FORM_CONTEXT";
+    const profile = app.localStorage.getItem("agenticforge_byok_profile");
+    const saved = JSON.parse(profile);
+    check(saved?.model === "caller-test-model" && saved.endpoint === location.origin + "/mock/v1/chat/completions"
+      && saved.requiresApiKey === true && !profile.includes("T10_PRIVATE"), "Incorrect public router profile");
+    const button = doc.querySelector("#fetchLivePeerUrlBtn"), dialog = doc.querySelector("#peerConsentModalBackdrop");
+    let step = 0, refuse, expectedName, reviewError;
+    const reviews = [];
+    const observer = new MutationObserver(() => {
+      if (!dialog.open) return;
+      try {
+        const resource = doc.querySelector("#peerModalUrl").textContent;
+        const review = doc.querySelector("#peerModalPayloadPre").textContent;
+        check(doc.querySelector("#peerModalSymName").textContent === expectedName, "Missing exact name");
+        check(review.includes(origin) && review.includes("Site base:") && resource.startsWith(origin + "/"), "Missing destination");
+        check(review.includes("Read "), "Missing contact purpose");
+        reviews.push(resource.slice(origin.length));
+        const approve = doc.querySelector("#peerApproveBtn");
+        approve.click();
+        check(dialog.open, "Script authorized contact");
+        if (refuse) { doc.querySelector("#peerRejectBtn").click(); return; }
+        approve.focus();
+        output.dataset.step = "peer-" + ++step;
+      } catch (error) { reviewError = error; doc.querySelector("#peerRejectBtn").click(); }
+    });
+    observer.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+    const cases = {};
+    for (const [scenario, name, code] of [
+      ["denied", "Guide", "PEER_CONSENT_DENIED"], ["valid", "Guide", null],
+      ["missing", "Absent", "PEER_NETWORK_NOT_FOUND"], ["invalid", "Guide", "INVALID_PEER_NETWORK"],
+      ["redirect", "Guide", "REDIRECT_NOT_AUTHORIZED"], ["cors", "Guide", "PEER_CORS_OR_NETWORK"]
+    ]) {
+      expectedName = name;
+      refuse = scenario === "denied";
+      doc.querySelector("#livePeerUrlInput").value = scenario === "valid" ? "worldwide_agentic_web_peer" : origin + "/" + scenario + "/" + name;
+      const finished = new Promise(resolve => {
+        const watcher = new MutationObserver(() => { if (!button.disabled) { watcher.disconnect(); resolve(); } });
+        watcher.observe(button, { attributes: true, attributeFilter: ["disabled"] });
+      });
+      button.click();
+      await finished;
+      if (reviewError) throw reviewError;
+      const data = JSON.parse(doc.querySelector("#peerDiscoveryResult").textContent);
+      check(code ? data.code === code : data.status === "validated" && data.network === name && data.frontAgent === "GuideAgent",
+        scenario + " unexpected outcome " + JSON.stringify(data));
+      check(!JSON.stringify(data).includes("T10_PRIVATE"), "Private canary in trace");
+      cases[scenario] = data;
+    }
+    observer.disconnect();
+    // Reopening settings must populate the inputs from the active session.
+    doc.querySelector("#llmApiKeyInput").value = "";
+    doc.querySelector("#openLlmSettingsBtn").click();
+    const routerPreserved = profile === app.localStorage.getItem("agenticforge_byok_profile")
+      && doc.querySelector("#llmEndpointInput").value === saved.endpoint
+      && doc.querySelector("#llmModelInput").value === saved.model
+      && doc.querySelector("#llmKeyRequired").checked
+      && doc.querySelector("#llmApiKeyInput").value === "T10_PRIVATE_FAKE_BYOK"
+      && doc.querySelector("#p4DiagModel").textContent === saved.model;
+    check(routerPreserved, "Peer discovery changed the caller router profile or session credential");
+    check(caller === runtime.state.result && executor === runtime.executor, "Peer discovery replaced the network or executor");
+    publish({ cases, reviews, routerPreserved });
+  } catch (error) { publish({ error: error.message }); }
+</script>

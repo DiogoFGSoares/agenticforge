@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Local execution of a validated peer</title>
+<iframe id="app" src="/index.html" style="width:95vw;height:85vh"></iframe>
+<pre id="result" data-result="pending">Running</pre>
+<script type="module">
+  const frame = document.querySelector("#app"), out = document.querySelector("#result");
+  const check = (ok, msg) => { if (!ok) throw Error(msg); };
+  function publish(value) {
+    const json = JSON.stringify(value);
+    out.textContent = json;
+    out.dataset.result = btoa(Array.from(new TextEncoder().encode(json), b => String.fromCharCode(b)).join(""));
+  }
+  try {
+    if (!frame.contentWindow.AgenticForgeDeclarativeRuntime) await new Promise(r => frame.addEventListener("load", r, { once: true }));
+    const app = frame.contentWindow, doc = app.document;
+    const caller = await app.AgenticForgeDeclarativeRuntime.ready;
+    const peerOrigin = new URL(caller.links.networks.voltedge_hardware_store.run_valid).origin;
+    check(peerOrigin !== location.origin, "Expected separate peer origin");
+    const router = location.origin + "/mock/v1/chat/completions";
+    doc.querySelector("#llmEndpointInput").value = router;
+    doc.querySelector("#llmModelInput").value = "caller-test-model";
+    doc.querySelector("#llmApiKeyInput").value = "T11_PRIVATE_FAKE_KEY";
+    doc.querySelector("#saveSettingsBtn").click();
+    doc.cookie = "session=T11_PRIVATE_COOKIE; Path=/; SameSite=Lax";
+    doc.querySelector("#sandboxInput").value = "T11_PRIVATE_HISTORY";
+    doc.querySelector("#promoCodeInput").value = "T11_PRIVATE_FORM";
+    doc.querySelector('[data-p4tab="otari"]').click();
+    const button = doc.querySelector("#runPeerLoop"), dialog = doc.querySelector("#peerConsentModalBackdrop");
+    let scenario, step = 0, reviewError;
+    const reviews = [];
+    const observer = new MutationObserver(() => {
+      if (!dialog.open) return;
+      try {
+        const url = doc.querySelector("#peerModalUrl").textContent;
+        const isRouter = url === router;
+        reviews.push({ scenario, resource: isRouter ? "router" : new URL(url).pathname });
+        if (isRouter) {
+          const text = doc.querySelector("#peerModalPayloadPre").textContent;
+          check(text.includes("caller-test-model") && text.includes("BYOK: yes"), "Incomplete router grant");
+        } else check(url.startsWith(peerOrigin + "/run_" + scenario + "/"), "Unreviewed destination");
+        const approve = doc.querySelector("#peerApproveBtn");
+        approve.click(); check(dialog.open, "Synthetic approval succeeded");
+        if (scenario === "denied" || (scenario === "router_denied" && isRouter)) { doc.querySelector("#peerRejectBtn").click(); return; }
+        approve.focus(); out.dataset.step = "peer-" + ++step;
+      } catch (error) { reviewError = error; doc.querySelector("#peerRejectBtn").click(); }
+    });
+    observer.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+    const cases = {};
+    for (const [name, code] of Object.entries({ denied: "PEER_CONSENT_DENIED", router_denied: "CONSENT_DENIED", valid: null,
+      checkout: "PEER_CAPABILITY_DENIED", router: "PEER_CAPABILITY_DENIED", byok: "PEER_CAPABILITY_DENIED",
+      budget: "PEER_REQUEST_LIMIT", router_conflict: "PEER_ROUTER_ORIGIN_CONFLICT" })) {
+      scenario = name;
+      doc.querySelector("#livePeerUrlInput").value = "run_" + name;
+      if (name === "router_conflict") {
+        doc.querySelector("#llmEndpointInput").value = peerOrigin + "/router";
+        doc.querySelector("#saveSettingsBtn").click();
+      }
+      const done = new Promise(resolve => {
+        const watcher = new MutationObserver(() => { if (!button.disabled) { watcher.disconnect(); resolve(); } });
+        watcher.observe(button, { attributes: true, attributeFilter: ["disabled"] });
+      });
+      button.click(); await done;
+      if (reviewError) throw reviewError;
+      const result = JSON.parse(doc.querySelector("#peerLoopResult").textContent);
+      check(!JSON.stringify(result).includes("T11_PRIVATE"), "Private value in diagnostic output");
+      if (code) {
+        check(result.code === code, name + ": " + JSON.stringify(result));
+        const failure = result.trace.find(event => event.type === "peer.execution.failed");
+        check(failure?.code === code && failure.execution_id && !result.peerResult, "Missing peer failure trace");
+        cases[name] = { code, budget: result.budget, failure, lastEvent: result.trace.at(-1).type };
+      } else {
+        check(result.peerResult?.agent === "GuideAgent" && result.content.includes(result.peerResult.content), "Missing peer tool result");
+        check(result.budget.remote_calls === 5 && result.budget.llm_calls === 3 && result.budget.invocations === 6, "Wrong shared budget");
+        cases[name] = result;
+      }
+    }
+    observer.disconnect();
+    check(doc.querySelector("#demoCheckoutLog").children.length === 0, "Peer mutated the shop");
+    check(doc.querySelector("#p4DiagModel").textContent === "caller-test-model", "Peer changed the caller model");
+    publish({ cases, reviews });
+  } catch (error) { publish({ error: error.message }); }
+</script>

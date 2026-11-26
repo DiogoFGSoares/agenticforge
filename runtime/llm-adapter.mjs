@@ -1,7 +1,13 @@
+import { readChatStream } from "./chat-stream.mjs";
+
 const MAX_RESPONSE_BYTES = 1_000_000;
 const MAX_MESSAGES = 100;
 const MAX_MESSAGE_CHARS = 200_000;
 const MAX_TIMEOUT_MS = 120_000;
+export const MAX_RUN_REQUESTS = 8;
+const runAdapters = new WeakSet();
+export function isRunAdapter(adapter) { return runAdapters.has(adapter); }
+const FINISH_REASONS = new Set(["stop", "tool_calls", "length", "content_filter", "function_call"]);
 const ALLOWED_ROLES = new Set(["developer", "system", "user", "assistant", "tool"]);
 const IDENTIFIER_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,127}$/;
 const CREDENTIAL_QUERY_PATTERN = /(?:api[_-]?key|access[_-]?token|auth|authorization|bearer|credential|password|secret)/i;
@@ -162,6 +168,7 @@ function normalizeMessages(messages) {
     }
     totalCharacters += message.content.length;
     const allowedKeys = new Set(["role", "content", "name", "tool_call_id"]);
+    if (message.role === "assistant") allowedKeys.add("tool_calls");
     for (const key of Object.keys(message)) {
       if (!allowedKeys.has(key)) {
         fail("INVALID_MESSAGES", `${path}.${key} is not an allowed message field.`, {
@@ -171,6 +178,13 @@ function normalizeMessages(messages) {
       }
     }
     const result = { role: message.role, content: message.content };
+    if (message.tool_calls !== undefined) {
+      // Rebuild the wire format from validated data, without forwarding extra fields.
+      result.tool_calls = normalizeToolCalls(message.tool_calls).map(({ id, type, function: fn }) => ({
+        id, type, function: { name: fn.name, arguments: JSON.stringify(fn.arguments) }
+      }));
+      totalCharacters += JSON.stringify(result.tool_calls).length;
+    }
     if (message.name !== undefined) {
       if (typeof message.name !== "string" || !IDENTIFIER_PATTERN.test(message.name)) {
         fail("INVALID_MESSAGES", `${path}.name is invalid.`, { phase: "validation", path: `${path}.name` });
@@ -288,6 +302,9 @@ function normalizeToolCalls(toolCalls) {
       fail("INVALID_LLM_RESPONSE", `${path} is malformed.`, { phase: "response", path });
     }
     const id = assertNonEmptyString(call.id, `${path}.id`, "INVALID_LLM_RESPONSE");
+    if (id !== call.id) fail("INVALID_LLM_RESPONSE", "Tool call IDs must not contain surrounding whitespace.", {
+      phase: "response", path: `${path}.id`
+    });
     const name = call.function.name;
     if (typeof name !== "string" || !IDENTIFIER_PATTERN.test(name)) {
       fail("INVALID_LLM_RESPONSE", `${path}.function.name is invalid.`, {
@@ -304,11 +321,10 @@ function normalizeToolCalls(toolCalls) {
     let parsedArguments;
     try {
       parsedArguments = JSON.parse(call.function.arguments);
-    } catch (cause) {
+    } catch {
       fail("INVALID_LLM_RESPONSE", `${path}.function.arguments is not valid JSON.`, {
         phase: "response",
-        path: `${path}.function.arguments`,
-        cause
+        path: `${path}.function.arguments`
       });
     }
     if (!isRecord(parsedArguments)) {
@@ -456,7 +472,8 @@ export function createLlmAdapter({
     endpoint,
     userApproved = false,
     allowCredentials = false,
-    allowSensitiveContent = false
+    allowSensitiveContent = false,
+    maxRequests = 1
   } = {}) {
     const url = validateLlmEndpoint(endpoint);
     if (userApproved !== true) {
@@ -465,23 +482,69 @@ export function createLlmAdapter({
         path: "$authorization.userApproved"
       });
     }
+    if (!Number.isInteger(maxRequests) || maxRequests < 1 || maxRequests > MAX_RUN_REQUESTS) {
+      fail("INVALID_REQUEST_LIMIT", "The destination grant requires a bounded request count.");
+    }
     const grant = Object.freeze({});
     grants.set(grant, {
       endpoint: url.href,
       allowCredentials: allowCredentials === true,
       allowSensitiveContent: allowSensitiveContent === true,
+      maxRequests,
       consumed: false
     });
     emit("destination.authorized", {
       origin: url.origin,
       path: url.pathname,
       allowCredentials: allowCredentials === true,
-      allowSensitiveContent: allowSensitiveContent === true
+      allowSensitiveContent: allowSensitiveContent === true,
+      maxRequests
     });
     return grant;
   }
 
-  async function infer({
+  function claimGrant(normalizedConfig, authorization, sensitive) {
+    const grant = grants.get(authorization);
+    if (!grant || grant.consumed || grant.endpoint !== normalizedConfig.endpoint.href) {
+      fail("DESTINATION_NOT_AUTHORIZED", "An unused authorization for this exact endpoint is required.", {
+        phase: "authorization", path: "$authorization"
+      });
+    }
+    if (normalizedConfig.apiKey && !grant.allowCredentials) {
+      fail("CREDENTIAL_NOT_AUTHORIZED", "The grant does not authorize credentials.", {
+        phase: "authorization", path: "$authorization.allowCredentials"
+      });
+    }
+    if (sensitive && !grant.allowSensitiveContent) {
+      fail("SENSITIVE_CONTENT_NOT_AUTHORIZED", "The grant does not authorize sensitive content.", {
+        phase: "authorization", path: "$authorization.allowSensitiveContent"
+      });
+    }
+    grant.consumed = true;
+    return grant;
+  }
+
+  // Claim a grant once for the entire run, including concurrent callers.
+  function beginRun({ config, authorization, sensitive = false, beforeContact }) {
+    const normalizedConfig = normalizeConfig(config);
+    const grant = claimGrant(normalizedConfig, authorization, sensitive);
+    let remaining = grant.maxRequests;
+    return Object.freeze({
+      infer(request) {
+        if (remaining <= 0) fail("GRANT_EXHAUSTED", "The approved request count has been exhausted.");
+        remaining -= 1;
+        return send({ ...request, sensitive }, normalizedConfig, beforeContact);
+      },
+      requestLimit: grant.maxRequests,
+      close() { remaining = 0; }
+    });
+  }
+
+  async function infer(request = {}) {
+    return send(request, null);
+  }
+
+  async function send({
     config,
     messages,
     tools,
@@ -489,11 +552,16 @@ export function createLlmAdapter({
     sensitive = false,
     timeoutMs = defaultTimeoutMs,
     maxTokens = null,
+    stream = false,
+    onTextDelta,
+    onStreamEvent,
     signal = null
-  } = {}) {
-    const normalizedConfig = normalizeConfig(config);
+  } = {}, runConfig, beforeContact) {
+    const normalizedConfig = runConfig ?? normalizeConfig(config);
     const normalizedMessages = normalizeMessages(messages);
     const normalizedTools = normalizeTools(tools);
+    if (typeof stream !== "boolean" || (onTextDelta !== undefined && typeof onTextDelta !== "function")
+      || (onStreamEvent !== undefined && typeof onStreamEvent !== "function")) fail("INVALID_REQUEST", "Invalid streaming options.");
     if (typeof sensitive !== "boolean") {
       fail("INVALID_REQUEST", "sensitive must be boolean.", { phase: "validation", path: "$sensitive" });
     }
@@ -514,28 +582,12 @@ export function createLlmAdapter({
       });
     }
 
-    const grant = grants.get(authorization);
-    if (!grant || grant.consumed || grant.endpoint !== normalizedConfig.endpoint.href) {
-      fail("DESTINATION_NOT_AUTHORIZED", "A valid unused authorization for this exact endpoint is required.", {
-        phase: "authorization", path: "$authorization"
-      });
-    }
-    if (normalizedConfig.apiKey && !grant.allowCredentials) {
-      fail("CREDENTIAL_NOT_AUTHORIZED", "The destination grant does not authorize credential disclosure.", {
-        phase: "authorization", path: "$authorization.allowCredentials"
-      });
-    }
-    if (sensitive && !grant.allowSensitiveContent) {
-      fail("SENSITIVE_CONTENT_NOT_AUTHORIZED", "The destination grant does not authorize sensitive content.", {
-        phase: "authorization", path: "$authorization.allowSensitiveContent"
-      });
-    }
     if (signal?.aborted) {
       fail("CANCELLED", "The inference request was cancelled before contact.", {
         phase: "cancellation", path: "$signal"
       });
     }
-    grant.consumed = true;
+    if (!runConfig) claimGrant(normalizedConfig, authorization, sensitive);
 
     const requestId = `llm_${++requestSequence}`;
     const traceContext = {
@@ -554,12 +606,38 @@ export function createLlmAdapter({
     });
 
     const controller = new AbortController();
+    const deadline = now() + timeoutMs;
+    const stats = { events: 0, chunks: 0, bytes: 0, contentChars: 0 };
+    // A router may echo its credential across deltas. Hold just a possible
+    // prefix across callbacks so the preview never publishes the whole key.
+    let withheld = "";
+    function preview(text, final = false) {
+      if (!onTextDelta) return;
+      const key = normalizedConfig.apiKey;
+      const value = withheld + text;
+      withheld = "";
+      if (key && value.includes(key)) fail("CREDENTIAL_IN_CONTEXT", "Router returned its credential.");
+      if (key && !final) {
+        let pos = value.indexOf(key[0], Math.max(0, value.length - key.length + 1));
+        while (pos >= 0 && !key.startsWith(value.slice(pos))) pos = value.indexOf(key[0], pos + 1);
+        if (pos >= 0) withheld = value.slice(pos);
+      }
+      const visible = value.slice(0, value.length - withheld.length);
+      if (visible) onTextDelta(visible);
+    }
+    function streamEvent(type, fields = {}) {
+      const event = emit(type, { requestId, ...fields });
+      onStreamEvent?.(type, event.details);
+    }
+    let reservationFailure;
     let timedOut = false;
     let cancelled = false;
     let rejectCancellation;
     const cancellationPromise = new Promise((_, reject) => {
       rejectCancellation = reject;
     });
+    // An observer can cancel synchronously before fetch enters its first race.
+    cancellationPromise.catch(() => {});
     const onExternalAbort = () => {
       cancelled = true;
       controller.abort();
@@ -576,22 +654,34 @@ export function createLlmAdapter({
       }));
     }, timeoutMs);
 
+    function checkActive() {
+      if (cancelled || signal?.aborted) fail("CANCELLED", "Inference was cancelled.");
+      if (timedOut || now() >= deadline) fail("TIMEOUT", "Inference exceeded its deadline.");
+    }
     try {
-      const headers = { "Content-Type": "application/json", Accept: "application/json" };
+      if (stream) { streamEvent("llm.stream.started"); checkActive(); }
+      const headers = { "Content-Type": "application/json", Accept: stream ? "text/event-stream" : "application/json" };
       if (normalizedConfig.apiKey) headers.Authorization = `Bearer ${normalizedConfig.apiKey}`;
       const body = {
         model: normalizedConfig.model,
         messages: normalizedMessages
       };
       if (normalizedTools.length > 0) body.tools = normalizedTools;
+      if (stream) body.stream = true;
       if (maxTokens !== null) body.max_tokens = maxTokens;
+      const wireBody = JSON.stringify(body);
+      if (normalizedConfig.apiKey && wireBody.includes(JSON.stringify(normalizedConfig.apiKey).slice(1, -1))) {
+        fail("CREDENTIAL_IN_CONTEXT", "The request contains the router credential in model context.");
+      }
 
+      checkActive();
+      try { beforeContact?.(); } catch (error) { reservationFailure = error; throw error; }
       let response;
       try {
         response = await Promise.race([fetchImpl(normalizedConfig.endpoint.href, {
           method: "POST",
           headers,
-          body: JSON.stringify(body),
+          body: wireBody,
           credentials: "omit",
           cache: "no-store",
           redirect: "manual",
@@ -623,48 +713,76 @@ export function createLlmAdapter({
       if (response.ok !== true) throw httpError(response);
 
       emit("inference.http_response", { ...traceContext, status: response.status });
-      let responseText;
-      try {
-        responseText = await Promise.race([response.text(), cancellationPromise]);
-      } catch (cause) {
-        if (timedOut) throw new LlmAdapterError("TIMEOUT", `Inference exceeded the ${timeoutMs}ms timeout.`, {
-          phase: "timeout", details: { timeoutMs }, cause
-        });
-        if (cancelled || signal?.aborted) throw new LlmAdapterError("CANCELLED", "Inference was cancelled.", {
-          phase: "cancellation", cause
-        });
-        throw new LlmAdapterError("NETWORK_OR_CORS_ERROR", "The response body failed due to a network or CORS error.", {
-          phase: "transport", cause
-        });
-      }
-      if (responseText.length > MAX_RESPONSE_BYTES) {
-        throw new LlmAdapterError("RESPONSE_TOO_LARGE", `Inference response exceeds ${MAX_RESPONSE_BYTES} bytes.`, {
-          phase: "response"
-        });
-      }
       let payload;
-      try {
-        payload = JSON.parse(responseText);
-      } catch (cause) {
-        throw new LlmAdapterError("INVALID_JSON_RESPONSE", "The inference response is not valid JSON.", {
-          phase: "response", cause
-        });
+      if (stream) {
+        checkActive();
+        payload = await Promise.race([readChatStream(response, { signal: controller.signal, checkActive, fail,
+          maxBytes: MAX_RESPONSE_BYTES, stats, onTextDelta: preview, onProgress: () => streamEvent("llm.stream.delta", stats)
+        }), cancellationPromise]);
+        checkActive();
+      } else {
+        let responseText;
+        try {
+          responseText = await Promise.race([response.text(), cancellationPromise]);
+        } catch (cause) {
+          if (timedOut) throw new LlmAdapterError("TIMEOUT", `Inference exceeded the ${timeoutMs}ms timeout.`, {
+            phase: "timeout", details: { timeoutMs }, cause
+          });
+          if (cancelled || signal?.aborted) throw new LlmAdapterError("CANCELLED", "Inference was cancelled.", {
+            phase: "cancellation", cause
+          });
+          throw new LlmAdapterError("NETWORK_OR_CORS_ERROR", "The response body failed due to a network or CORS error.", {
+            phase: "transport", cause
+          });
+        }
+        if (responseText.length > MAX_RESPONSE_BYTES) {
+          throw new LlmAdapterError("RESPONSE_TOO_LARGE", `Inference response exceeds ${MAX_RESPONSE_BYTES} bytes.`, {
+            phase: "response"
+          });
+        }
+        try {
+          payload = JSON.parse(responseText);
+        } catch (cause) {
+          throw new LlmAdapterError("INVALID_JSON_RESPONSE", "The inference response is not valid JSON.", {
+            phase: "response", cause
+          });
+        }
       }
+      checkActive();
       const result = normalizeResponse(payload, normalizedConfig);
+      if (normalizedConfig.apiKey && JSON.stringify([result.content, result.tool_calls]).includes(JSON.stringify(normalizedConfig.apiKey).slice(1, -1))) {
+        fail("CREDENTIAL_IN_CONTEXT", "Router returned its credential.");
+      }
+      if (stream) {
+        checkActive();
+        preview("", true);
+        for (let index = 0; index < result.tool_calls.length; index++) {
+          checkActive();
+          streamEvent("llm.stream.tool_call.completed", { index });
+        }
+        checkActive();
+        streamEvent("llm.stream.completed", { ...stats, toolCallCount: result.tool_calls.length });
+        checkActive();
+      }
       emit("inference.completed", {
         ...traceContext,
-        finishReason: result.finish_reason,
+        finishReason: FINISH_REASONS.has(result.finish_reason) ? result.finish_reason : null,
         toolCallCount: result.tool_calls.length,
         usagePresent: result.usage !== null
       });
       return result;
     } catch (error) {
+      if (error === reservationFailure) throw error;
       const structured = error instanceof LlmAdapterError
         ? error
         : new LlmAdapterError("UNEXPECTED_INFERENCE_ERROR", "Inference failed unexpectedly.", {
             phase: "inference", cause: error
           });
       emit("inference.failed", { ...traceContext, code: structured.code });
+      if (stream) {
+        controller.abort();
+        streamEvent(structured.code === "CANCELLED" ? "llm.stream.cancelled" : "llm.stream.failed", { ...stats, code: structured.code });
+      }
       throw structured;
     } finally {
       clearTimer(timerId);
@@ -676,5 +794,7 @@ export function createLlmAdapter({
     return Object.freeze([...trace]);
   }
 
-  return Object.freeze({ authorizeDestination, infer, getTrace });
+  const adapter = Object.freeze({ authorizeDestination, beginRun, infer, getTrace });
+  runAdapters.add(adapter);
+  return adapter;
 }

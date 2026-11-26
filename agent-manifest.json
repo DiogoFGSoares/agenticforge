@@ -3,8 +3,6 @@
   "site_name": "VoltEdge Tech Store — Open Agentic Website",
   "generated_by": "AgenticForge Studio (Worldwide Agentic Web MVP Profile 0.2)",
   "llm_router": {
-    "provider": "otari",
-    "default_model": "alibaba/qwen-3.5-35b-a3b",
     "router_profile": "configuration_required",
     "byok_supported": true
   },
@@ -22,6 +20,11 @@
     {
       "name": "voltedge_hardware_store",
       "front_man": "FrontDesk_Coordinator",
+      "mcp_endpoints": [{
+        "url": "http://127.0.0.1:8788/mcp",
+        "protocolVersion": "2026-07-28",
+        "agents": { "FrontDesk_Coordinator": { "getStoreInformation": "read_only" } }
+      }],
       "hocon": "./voltedge_hardware_store.network.json",
       "links": "./links.json",
       "discovered_actions": "./discovered-actions.json",

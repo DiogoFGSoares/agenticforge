@@ -93,7 +93,7 @@
         "properties": {
           "value": {
             "type": "string",
-            "description": "Target value or trigger for Authorize & Place Order"
+            "description": "Optional value presented for review during local demo checkout"
           }
         }
       }

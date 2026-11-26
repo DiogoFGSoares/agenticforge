@@ -1,0 +1,89 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MCP browser integration</title>
+<iframe id="app" src="/index.html" style="width:95vw;height:85vh"></iframe>
+<pre id="result" data-result="pending"></pre>
+<script type="module">
+  const frame = document.querySelector("#app"), out = document.querySelector("#result");
+  const check = (value, message) => { if (!value) throw Error(message); };
+  function publish(value) {
+    out.textContent = JSON.stringify(value);
+    out.dataset.result = btoa(Array.from(new TextEncoder().encode(out.textContent), b => String.fromCharCode(b)).join(""));
+  }
+  try {
+    if (!frame.contentWindow.AgenticForgeDeclarativeRuntime) await new Promise(r => frame.addEventListener("load", r, { once: true }));
+    const doc = frame.contentDocument, runtime = frame.contentWindow.AgenticForgeDeclarativeRuntime;
+    const caller = await runtime.ready;
+    const entries = caller.manifestEntry.mcp_endpoints;
+    const router = location.origin + "/mock/v1/chat/completions";
+    const origin = new URL(entries[0].url).origin;
+    check(origin !== location.origin, "Expected two origins");
+    doc.querySelector("#llmEndpointInput").value = router;
+    doc.querySelector("#llmModelInput").value = "valid";
+    doc.querySelector("#llmApiKeyInput").value = "T12_PRIVATE_KEY";
+    doc.querySelector("#saveSettingsBtn").click();
+    doc.cookie = "session=T12_PRIVATE_COOKIE; Path=/; SameSite=Lax";
+    doc.querySelector("#promoCodeInput").value = "T12_PRIVATE_FORM";
+    doc.querySelector("#sandboxInput").value = "T12_PRIVATE_HISTORY";
+    doc.querySelector('[data-p4tab="otari"]').click();
+    const dialog = doc.querySelector("#peerConsentModalBackdrop"), reviews = [];
+    let scenario, step = 0, reviewError;
+    const observer = new MutationObserver(() => {
+      if (!dialog.open) return;
+      try {
+        const url = doc.querySelector("#peerModalUrl").textContent;
+        const detail = doc.querySelector("#peerModalPayloadPre").textContent;
+        let operation = "router";
+        if (url === router) check(detail.includes("BYOK: yes") && detail.includes(scenario), "Router consent");
+        else {
+          check(url === origin + "/mcp/" + scenario && detail.includes(origin), "Exact MCP destination");
+          operation = detail.match(/Operation: ([^\n]+)/)?.[1];
+          const payload = detail.match(/Outgoing body: ([^\n]+)/)?.[1];
+          check(operation && payload && !detail.includes("T12_PRIVATE"), "Missing public consent data");
+          if (operation !== "DELETE") {
+            const body = JSON.parse(payload); check(body.method === operation, "Consent method mismatch");
+            if (operation === "tools/call") check(body.params.name === "getStoreInformation"
+              && JSON.stringify(body.params.arguments) === "{}", "Tool review");
+          }
+        }
+        reviews.push([scenario, operation]);
+        const approve = doc.querySelector("#peerApproveBtn");
+        approve.click(); check(dialog.open, "Synthetic MCP approval succeeded");
+        if (scenario === "denied" || (scenario === "call_denied" && operation === "tools/call")) {
+          doc.querySelector("#peerRejectBtn").click(); return;
+        }
+        approve.focus(); out.dataset.step = "peer-" + ++step;
+      } catch (error) { reviewError = error; doc.querySelector("#peerRejectBtn").click(); }
+    });
+    observer.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+    const expected = { valid: null, legacy: null, denied: "MCP_CONSENT_DENIED", call_denied: "MCP_CONSENT_DENIED",
+      unknown: "MCP_TOOL_NOT_AUTHORIZED", write: "MCP_WRITE_BLOCKED", checkout: "MCP_WRITE_BLOCKED",
+      byok: "CREDENTIAL_IN_CONTEXT", sly: "INVALID_ARGUMENTS", timeout: "TIMEOUT", cors: "MCP_CORS_OR_NETWORK", malicious: null };
+    const results = {};
+    for (const [key, code] of Object.entries(expected)) {
+      scenario = key;
+      doc.querySelector("#llmModelInput").value = key;
+      doc.querySelector("#saveSettingsBtn").click();
+      doc.querySelector("#mcpEndpoint").value = origin + "/mcp/" + key;
+      const button = doc.querySelector("#runMcpLoop");
+      const done = new Promise(resolve => {
+        const watcher = new MutationObserver(() => { if (!button.disabled) { watcher.disconnect(); resolve(); } });
+        watcher.observe(button, { attributes: true, attributeFilter: ["disabled"] });
+      });
+      button.click(); await done;
+      const display = doc.querySelector("#mcpLoopResult");
+      const result = JSON.parse(display.textContent);
+      if (key === "malicious") check(display.textContent.includes('<img src=') && !display.querySelector('*'), "Result became live DOM");
+      if (reviewError) throw reviewError;
+      check(!JSON.stringify(result).includes("T12_PRIVATE"), "Private value in result");
+      if (code) check(result.code === code, key + ": " + JSON.stringify(result));
+      else {
+        check(result.content === "VoltEdge Demo reports 3 products in USD.", key + ": " + JSON.stringify(result));
+        check(result.mcpResult.kind === "mcp_unverified" && result.tools.length === 1, "MCP provenance");
+      }
+      results[key] = key === "valid" || key === "legacy" ? result : { code: result.code ?? "OK", budget: result.budget };
+    }
+    observer.disconnect();
+    publish({ cases: results, reviews });
+  } catch (error) { publish({ error: error.message }); }
+</script>

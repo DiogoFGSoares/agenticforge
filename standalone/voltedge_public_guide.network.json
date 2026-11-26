@@ -1,0 +1,40 @@
+{
+  "metadata": {
+    "network_name": "voltedge_public_guide",
+    "front_man": "VoltEdge_Public_Guide",
+    "description": "Public guide to the VoltEdge hardware configuration and demo checkout workflow.",
+    "execution_limits": {
+      "max_composition_depth": 3,
+      "max_agent_invocations": 8,
+      "max_remote_calls": 5,
+      "timeout_ms": 20000
+    },
+    "sly_data_policy": {
+      "default": "deny",
+      "allowed_downstream_fields": [],
+      "allowed_upstream_fields": []
+    }
+  },
+  "tools": [
+    {
+      "name": "VoltEdge_Public_Guide",
+      "function": {
+        "description": "Explain the published VoltEdge workflow for a visitor.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "inquiry": {
+              "type": "string",
+              "description": "The caller-approved public question."
+            }
+          },
+          "required": [
+            "inquiry"
+          ]
+        }
+      },
+      "instructions": "Answer the public question using the published workflow. At the VoltEdge hardware desk a visitor selects a product and quantity, can enter a promo code, and recalculates the cart quote. Local demo checkout requires review of the current quote and explicit acknowledgement. It records a simulation without payment. Live form values, saved quotes, purchase records and site actions are available only on the store page. Explain that limitation when a request needs live state. Report only information available in this public context.",
+      "tools": []
+    }
+  ]
+}

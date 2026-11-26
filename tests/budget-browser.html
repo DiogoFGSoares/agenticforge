@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Agent loop budget regression</title>
+<pre id="result" data-result="pending"></pre>
+<script type="module">
+import { loadAndValidateLocalNetwork } from "../runtime/declarative-loader.mjs";
+import { createLlmAdapter } from "../runtime/llm-adapter.mjs";
+import { runAgentLoop } from "../runtime/agent-loop.mjs";
+const output = document.getElementById("result");
+const endpoint = location.origin + "/mock/budget/router";
+function check(value, message) { if (!value) throw new Error(message); }
+async function rejected(promise, code) {
+  try { await promise; } catch (error) { check(error.code === code, String(error.code) + " instead of " + code); return error; }
+  throw new Error("Expected " + code);
+}
+async function verify() {
+  const validatedNetwork = await loadAndValidateLocalNetwork({ baseUrl: location.origin + "/", networkName: "voltedge_hardware_store" });
+  const adapter = createLlmAdapter();
+  const evidence = {};
+  function run(model, stream, signal) {
+    const authorization = adapter.authorizeDestination({ endpoint, maxRequests: 8, userApproved: true });
+    return runAgentLoop({ validatedNetwork, toolRegistry: new Map(), adapter, stream, signal, authorization,
+      config: { endpoint, provider: "loopback", model } });
+  }
+  for (const stream of [false, true]) {
+    const mode = stream ? "sse" : "json";
+    const exact = await run(mode + "-five", stream);
+    check(exact.content === "complete" && exact.budget.remote_calls === 5 && exact.budget.delegations === 2, mode + " exact");
+    const limited = await rejected(run(mode + "-six", stream), "REMOTE_CALL_LIMIT_EXCEEDED");
+    const event = limited.trace.at(-1);
+    check(event.blocked.operation === "router.post" && event.blocked.consumed === 5 && event.blocked.limit === 5, mode + " trace");
+    const denied = await rejected(run(mode + "-permission", stream), "WRITE_TOOL_NOT_ALLOWED");
+    check(denied.budget.tool_calls === 0 && denied.receipts.length === 0, mode + " unauthorized handler");
+    evidence[mode] = { completed: exact.budget, blocked: event.blocked, permission: denied.code };
+  }
+  const cancel = new AbortController();
+  const first = run("hold-json", false);
+  const second = rejected(run("hold-sse", true, cancel.signal), "CANCELLED");
+  const ready = await fetch("/mock/budget/ready");
+  check(ready.ok, "Mock did not receive both requests");
+  const third = await rejected(run("excess", false), "CONCURRENCY_LIMIT_EXCEEDED");
+  check(third.blocked.limit === 2 && third.blocked.consumed === 2, "Concurrent reservation");
+  cancel.abort();
+  const cancelled = await second;
+  const replacement = await run("replacement", true);
+  check(replacement.content === "complete", "Cancelled slot was not released");
+  await fetch("/mock/budget/release", { method: "POST" });
+  check((await first).content === "complete", "Uncancelled run was lost");
+  evidence.concurrency = { blocked: third.blocked, cancelled: cancelled.code, replacement: replacement.content };
+  return evidence;
+}
+let result;
+try { result = await verify(); } catch (error) { result = { error: error.message }; }
+output.textContent = JSON.stringify(result);
+output.dataset.result = btoa(output.textContent);
+</script>

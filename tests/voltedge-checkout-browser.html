@@ -1,0 +1,111 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>VoltEdge local checkout test</title>
+<iframe id="app" src="/index.html" style="width:95vw;height:85vh"></iframe>
+<pre id="result" data-result="pending">Running</pre>
+<script type="module">
+  const output = document.getElementById("result");
+  const frame = document.getElementById("app");
+  function check(value, message) { if (!value) throw new Error(message); }
+  function publish(value) {
+    output.textContent = JSON.stringify(value, null, 2);
+    output.dataset.result = btoa(Array.from(new TextEncoder().encode(output.textContent), b => String.fromCharCode(b)).join(""));
+  }
+  try {
+    if (!frame.contentWindow.AgenticForgeDeclarativeRuntime) {
+      await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+    }
+    const app = frame.contentWindow;
+    const runtime = app.AgenticForgeDeclarativeRuntime;
+    await runtime.ready;
+    const doc = app.document;
+    doc.querySelector('[data-p4tab="otari"]').click();
+    // The visitor prepares the quote with the real controls before reviewing checkout.
+    const store = doc.getElementById("authorizedVoltEdgeHost");
+    store.querySelector("#productSelect").selectedIndex = 2;
+    store.querySelector("#quantityInput").value = "2";
+    store.querySelector("#promoCodeInput").value = "OPENWEB26";
+    store.querySelector("#recalcCartBtn").click();
+    const dialog = doc.getElementById("quoteConsent");
+    const log = doc.getElementById("demoCheckoutLog");
+    const displays = [];
+    let accept = false;
+    let reviews = 0;
+    let observerError;
+    const observer = new MutationObserver(() => {
+      if (!dialog.open) return;
+      try {
+        reviews++;
+        const text = dialog.querySelector("pre").textContent;
+        const approve = dialog.querySelector('[value="approve"]');
+        if (!text.startsWith("exec_submit_purchase_checkout\n")) { approve.click(); return; }
+        check(log.children.length === 0, "Checkout was visible before approval");
+        check(approve.disabled, "Critical approval was enabled without acknowledgement");
+        const checkBox = dialog.querySelector("[name=acknowledgeDemo]");
+        check(!checkBox.checked && !checkBox.parentElement.hidden, "Missing critical acknowledgement");
+        for (const part of ["#checkoutOrderBtn", "Zero-Trust Hardware Security Key ($59)", "Quantity: 2",
+          "Promo: OPENWEB26", "USD 94.40", "No payment", "Approval expires:", "Execution:"]) {
+          check(text.includes(part), "Missing review detail: " + part);
+        }
+        displays.push(accept ? "approved" : "denied");
+        if (!accept) { dialog.querySelector('[value="deny"]').click(); return; }
+        checkBox.click();
+        check(!checkBox.checked && approve.disabled, "Synthetic acknowledgement accepted");
+        dialog.querySelector("form").requestSubmit(approve);
+        check(dialog.open && log.children.length === 0, "Synthetic form submission approved checkout");
+        checkBox.addEventListener("change", () => {
+          approve.focus();
+          output.dataset.step = "approve";
+        }, { once: true });
+        checkBox.focus();
+        check(doc.activeElement === checkBox, "Acknowledgement did not receive focus");
+        output.dataset.step = "acknowledge";
+      } catch (error) {
+        observerError = error;
+        dialog.querySelector('[value="deny"]').click();
+      }
+    });
+    observer.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+    // Exercise the real launch button for refusal and retain the approved
+    // diagnostic handle below to replay exactly the same runtime request ID.
+    app.confirm = () => true;
+    const button = doc.querySelector('[data-loop-scenario="checkout"]');
+    const done = new Promise(resolve => {
+      const watch = new MutationObserver(() => {
+        if (!button.disabled) { watch.disconnect(); resolve(); }
+      });
+      watch.observe(button, { attributes: true, attributeFilter: ["disabled"] });
+    });
+    button.click(); await done;
+    if (observerError) throw observerError;
+    const refusal = doc.getElementById("mockLoopResult").textContent;
+    const parts = refusal.match(/^CONSENT_DENIED\n(\[[\s\S]*?\n\])\n(\[[\s\S]*\])$/);
+    check(parts && log.children.length === 0, refusal);
+    const refused = { trace: JSON.parse(parts[1]), receipt: JSON.parse(parts[2]).at(-1) };
+    accept = true;
+    const diagnostic = runtime.diagnostics.prepareMockAgentLoop("checkout");
+    function run() {
+      const grant = diagnostic.authorizeDestination({ endpoint: diagnostic.endpoint,
+        maxRequests: diagnostic.maxRequests, userApproved: true, allowSensitiveContent: true });
+      return diagnostic.run(grant);
+    }
+    const result = await run();
+    if (observerError) throw observerError;
+    const receipt = result.receipts.at(-1);
+    check(result.invocations === 8 && result.iterations === 4 && result.receipts.length === 1, "Unexpected run budget or receipts");
+    check(log.children.length === 1 && log.firstElementChild.dataset.requestId === receipt.request_id, "Local evidence mismatch");
+    check(result.content.includes(receipt.request_id) && result.content.includes("USD 94.40"), "Final answer lost the observed evidence");
+    check(receipt.approved_snapshot.quantity === 2 && receipt.approved_snapshot.product_index === 2, "Wrong approved snapshot");
+    check(!JSON.stringify([result.receipts, result.trace, refused]).includes("OPENWEB26"), "Promo entered the audit data");
+    const priorReviews = reviews;
+    let duplicate;
+    try { await run(); } catch (e) { duplicate = { code: e.code, trace: e.trace, receipts: e.receipts }; }
+    check(duplicate?.code === "DUPLICATE_CHECKOUT_REQUEST" && duplicate.receipts.length === 0
+      && duplicate.trace.at(-1).request_id === receipt.request_id, "Replay was not rejected");
+    check(reviews === priorReviews && log.children.length === 1, "Replay repeated an action or approval");
+    check(displays.join(",") === "denied,approved", "Unexpected critical reviews");
+    observer.disconnect();
+    publish({ approved: { answer: result.content, invocations: result.invocations, iterations: result.iterations,
+      trace: result.trace, receipt, localRecord: log.textContent }, refused, duplicate });
+  } catch (error) { publish({ error: error.message }); }
+</script>

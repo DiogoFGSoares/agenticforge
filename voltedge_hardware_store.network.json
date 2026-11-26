@@ -6,7 +6,10 @@
     "execution_limits": {
       "max_composition_depth": 3,
       "max_agent_invocations": 8,
-      "max_remote_calls": 2,
+      "voltedge_quote_invocations": 13,
+      "voltedge_checkout_invocations": 19,
+      "voltedge_checkout_timeout_ms": 90000,
+      "max_remote_calls": 5,
       "timeout_ms": 20000
     },
     "sly_data_policy": {
@@ -44,7 +47,8 @@
         "State_Form_Specialist",
         "Critical_Action_Specialist",
         "getPageState",
-        "worldwide_agentic_web_peer"
+        "worldwide_agentic_web_peer",
+        { "url": "http://127.0.0.1:8788/mcp", "tools": ["getStoreInformation"] }
       ]
     },
     {
@@ -90,7 +94,7 @@
           ]
         }
       },
-      "instructions": "Propose validated action arguments and wait for the browser runtime to obtain explicit human approval and issue a signed action receipt.",
+      "instructions": "Propose validated action arguments and wait for the browser runtime to obtain explicit human approval and issue an action receipt with the observed outcome.",
       "tools": [
         "exec_submit_purchase_checkout"
       ]

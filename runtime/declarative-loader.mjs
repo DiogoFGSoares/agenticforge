@@ -63,7 +63,7 @@ function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function deepFreezeJson(value, seen = new WeakSet()) {
+export function deepFreezeJson(value, seen = new WeakSet()) {
   if (value === null || typeof value !== "object" || seen.has(value)) return value;
   seen.add(value);
   for (const child of Object.values(value)) deepFreezeJson(child, seen);
@@ -349,9 +349,31 @@ function validateAgentParameters(schema, path) {
 }
 
 export function validateManifest(manifest) {
+  return validateManifestShape(manifest, (value, path) => assertSafeRelativeReference(value, path, { requireJson: true }));
+}
+
+// Peer artifacts are resolved against the named network's site base. Their
+// syntax is checked here. Permission to contact each URL belongs to the caller.
+export function resolvePeerResource(value, baseUrl) {
+  if (typeof value !== "string" || !value || value !== value.trim() || value.length > 2048 ||
+      /[\\\s#\u0000-\u001f\u007f]/u.test(value) || value.startsWith("//")) {
+    fail("UNSAFE_URL", "Invalid public artifact reference.");
+  }
+  let url;
+  try { url = new URL(value, baseUrl); } catch { fail("UNSAFE_URL", "Invalid public artifact URL."); }
+  assertHttpProtocol(url, "$peer");
+  if (url.username || url.password) fail("UNSAFE_URL", "A public artifact URL cannot contain credentials.");
+  return url;
+}
+
+export function validatePeerManifest(manifest, siteBase) {
+  return validateManifestShape(manifest, value => resolvePeerResource(value, siteBase), true);
+}
+
+function validateManifestShape(manifest, validateArtifact, peer = false) {
   assertRecord(manifest, "$manifest", "INVALID_MANIFEST");
-  assertNonEmptyString(manifest.manifest_version, "$manifest.manifest_version", "INVALID_MANIFEST");
-  assertNonEmptyString(manifest.site_name, "$manifest.site_name", "INVALID_MANIFEST");
+  if (!peer || manifest.manifest_version !== undefined) assertNonEmptyString(manifest.manifest_version, "$manifest.manifest_version", "INVALID_MANIFEST");
+  if (!peer || manifest.site_name !== undefined) assertNonEmptyString(manifest.site_name, "$manifest.site_name", "INVALID_MANIFEST");
 
   if (!Array.isArray(manifest.networks) || manifest.networks.length === 0) {
     fail("INVALID_MANIFEST", "$manifest.networks must be a non-empty array.", {
@@ -372,12 +394,12 @@ export function validateManifest(manifest) {
     }
     networkNames.add(name);
     assertIdentifier(entry.front_man, `${path}.front_man`, "INVALID_MANIFEST");
-    assertSafeRelativeReference(entry.hocon, `${path}.hocon`, { requireJson: true });
+    validateArtifact(entry.hocon, `${path}.hocon`);
     if (entry.links !== undefined) {
-      assertSafeRelativeReference(entry.links, `${path}.links`, { requireJson: true });
+      validateArtifact(entry.links, `${path}.links`);
     }
     if (entry.discovered_actions !== undefined) {
-      assertSafeRelativeReference(entry.discovered_actions, `${path}.discovered_actions`, { requireJson: true });
+      validateArtifact(entry.discovered_actions, `${path}.discovered_actions`);
     }
     if (entry.description !== undefined && typeof entry.description !== "string") {
       fail("INVALID_MANIFEST", `${path}.description must be a string.`, { path: `${path}.description` });
@@ -418,7 +440,7 @@ export function validateManifest(manifest) {
   return manifest;
 }
 
-function allowedPeerOrigins(manifest) {
+export function allowedPeerOrigins(manifest) {
   const origins = new Set();
   for (const [index, peer] of (manifest.peer_policy?.allowed_peers || []).entries()) {
     let url;
@@ -523,12 +545,21 @@ export function validateActionCatalog(catalog) {
   return actions;
 }
 
+// Execution-bearing positions accept only the portable fields implemented here.
+// Parameter schemas and instruction text are data and have their own validation.
+function portableFields(object, allowed, path) {
+  if (Object.keys(object).some(key => !allowed.includes(key))) {
+    fail("UNSUPPORTED_EXECUTABLE_DEFINITION", "Unsupported field in a declarative definition.", { path });
+  }
+}
+
 function validateExecutionLimits(metadata) {
   if (metadata.execution_limits === undefined) return;
   assertRecord(metadata.execution_limits, "$network.metadata.execution_limits", "INVALID_NETWORK");
-  for (const key of ["max_composition_depth", "max_agent_invocations", "max_remote_calls", "timeout_ms"]) {
+  for (const key of ["max_composition_depth", "max_agent_invocations", "max_remote_calls", "timeout_ms",
+    ...["max_depth", "max_concurrency", "max_llm_calls", "voltedge_quote_invocations", "voltedge_checkout_invocations", "voltedge_checkout_timeout_ms"].filter(k => Object.hasOwn(metadata.execution_limits, k))]) {
     const value = metadata.execution_limits[key];
-    if (!Number.isInteger(value) || value <= 0) {
+    if (!Number.isSafeInteger(value) || value <= 0) {
       fail("INVALID_NETWORK", `$network.metadata.execution_limits.${key} must be a positive integer.`, {
         path: `$network.metadata.execution_limits.${key}`
       });
@@ -566,7 +597,11 @@ export function validateNetwork(
   } = {}
 ) {
   assertRecord(network, "$network", "INVALID_NETWORK");
+  portableFields(network, ["metadata", "tools"], "$network");
   assertRecord(network.metadata, "$network.metadata", "INVALID_NETWORK");
+  for (const key of ["class", "command", "handler", "script", "code", "module", "toolbox", "coded_tools", "hooks", "provider_tools", "llm_config"]) {
+    if (Object.hasOwn(network.metadata, key)) fail("UNSUPPORTED_EXECUTABLE_DEFINITION", "Unsupported executable metadata.", { path: "$network.metadata" });
+  }
   assertNonEmptyString(network.metadata.description, "$network.metadata.description", "INVALID_NETWORK");
   if (!manifestEntry || !isRecord(manifestEntry)) {
     fail("INVALID_MANIFEST", "A validated manifest entry is required to validate a network.", {
@@ -607,6 +642,7 @@ export function validateNetwork(
   network.tools.forEach((agent, index) => {
     const path = `$network.tools[${index}]`;
     assertRecord(agent, path, "INVALID_NETWORK");
+    portableFields(agent, ["name", "function", "instructions", "tools"], path);
     const name = assertIdentifier(agent.name, `${path}.name`, "INVALID_NETWORK");
     if (agents.has(name)) {
       fail("DUPLICATE_AGENT_NAME", `${path}.name duplicates '${name}'.`, {
@@ -615,6 +651,7 @@ export function validateNetwork(
       });
     }
     assertRecord(agent.function, `${path}.function`, "INVALID_NETWORK");
+    portableFields(agent.function, ["description", "parameters"], path + ".function");
     assertNonEmptyString(agent.function.description, `${path}.function.description`, "INVALID_NETWORK");
     validateAgentParameters(agent.function.parameters, `${path}.function.parameters`);
     if (typeof agent.instructions !== "string" || agent.instructions.trim() === "") {
@@ -642,6 +679,13 @@ export function validateNetwork(
   }
 
   const actions = actionCatalog ? validateActionCatalog(actionCatalog) : new Map();
+  const bound = [...actions.values()].filter(a => Object.hasOwn(a, "handler_binding")).map(a => a.name);
+  const declared = manifestEntry.publisher_actions;
+  if (bound.length || declared !== undefined) {
+    if (!Array.isArray(declared) || declared.length !== bound.length || bound.length > 32 ||
+        new Set(declared).size !== bound.length || bound.some(name => !declared.includes(name) || !network.tools.some(a => a.tools.includes(name))))
+      fail("INVALID_PUBLISHER_BINDINGS", "Publisher actions must agree across manifest, network and catalog.", { path:"$manifest.networks" });
+  }
   const linkRegistry = links
     ? validateLinks(links, { manifest, networkName })
     : { bindings: Object.freeze({}), names: Object.freeze([]) };
@@ -654,16 +698,33 @@ export function validateNetwork(
     runtimeToolSchemas[name] = capability.input_schema;
   }
   const linkNames = new Set(linkRegistry.names);
+  const peerOrigins = allowedPeerOrigins(manifest);
 
   for (const [agentName, agent] of agents) {
     agent.tools.forEach((reference, index) => {
       const path = `$network.tools.${agentName}.tools[${index}]`;
       if (typeof reference !== "string") {
-        fail("UNSUPPORTED_TOOL_REFERENCE", `${path} must be a declarative string reference in this local-only loader.`, {
-          path
-        });
+        if (!reference || typeof reference !== "object" || Object.keys(reference).some(k => !["url", "tools"].includes(k))
+          || !Array.isArray(reference.tools) || !reference.tools.length || reference.tools.length > 64
+          || new Set(reference.tools).size !== reference.tools.length
+          || reference.tools.some(name => typeof name !== "string" || !IDENTIFIER_PATTERN.test(name))) {
+          fail("UNSUPPORTED_TOOL_REFERENCE", "Expected a named MCP tool descriptor.", { path });
+        }
+        const endpoint = resolvePeerResource(reference.url);
+        if (endpoint.href !== reference.url || endpoint.search || reference.url.includes("?")) {
+          fail("UNSAFE_URL", "MCP requires a canonical endpoint without query or fragment.", { path });
+        }
+        return;
       }
       const name = reference.trim();
+      if (/^https?:\/\//i.test(name)) {
+        const url = resolvePeerResource(name);
+        if (!url.search && IDENTIFIER_PATTERN.test(url.pathname.split("/").at(-1)) &&
+            peerOrigins.has(url.origin) && manifest.peer_policy?.allow_cross_origin_peers !== false) {
+          linkNames.add(name);
+          return;
+        }
+      }
       if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(name) || name.startsWith("/")) {
         fail("EXTERNAL_REFERENCE_NOT_ALLOWED", `${path} uses a direct external reference; use an authorized links.json binding.`, {
           path,
@@ -695,6 +756,7 @@ async function fetchJson(url, { fetchImpl, phase, notFoundCode, authorizedDirect
   try {
     response = await fetchImpl(url.href, {
       method: "GET",
+      mode: "same-origin",
       credentials: "omit",
       cache: "no-store",
       redirect: "follow",

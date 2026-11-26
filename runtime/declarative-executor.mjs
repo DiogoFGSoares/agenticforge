@@ -1,6 +1,17 @@
 import { isValidatedLoadResult } from "./declarative-loader.mjs";
+import { claimPeerSession } from "./peer-execution.mjs";
+import { claimMcpSession } from "./mcp-client.mjs";
+import { McpError } from "./mcp-transport.mjs";
+import { BudgetError } from "./execution-budget.mjs";
+import { CHECKOUT, VoltEdgeActionError } from "./voltedge-actions.mjs";
+import { SiteActions } from "./public-field-view.mjs";
 
 const READ_ONLY_EFFECT = "read_only";
+const siteActions = new SiteActions();
+
+export function bindGeneratedFields(page, catalog, registry) {
+  siteActions.bindGeneratedFields(page, catalog, registry);
+}
 
 export class DeclarativeExecutionError extends Error {
   constructor(code, message, { phase = "execution", path = "$", details = null, cause = null } = {}) {
@@ -56,6 +67,14 @@ function valueMatchesType(value, type) {
   return typeof value === type;
 }
 
+export function canonicalArguments(value) {
+  if (Array.isArray(value)) return value.map(canonicalArguments);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonicalArguments(value[key])]));
+  }
+  return value;
+}
+
 function sameJsonValue(left, right) {
   return JSON.stringify(left) === JSON.stringify(right);
 }
@@ -85,12 +104,12 @@ export function validateArgumentsAgainstSchema(value, schema, path = "$arguments
   if (schema.type === "object") {
     const properties = schema.properties || {};
     for (const requiredName of schema.required || []) {
-      if (!(requiredName in value)) {
+      if (!Object.hasOwn(value, requiredName)) {
         argumentError(`${path}.${requiredName}`, `Required argument '${requiredName}' is missing.`);
       }
     }
     for (const [name, child] of Object.entries(value)) {
-      if (!(name in properties)) {
+      if (!Object.hasOwn(properties, name)) {
         argumentError(`${path}.${name}`, `Unexpected argument '${name}' is not declared by the tool schema.`);
       }
       validateArgumentsAgainstSchema(child, properties[name], `${path}.${name}`);
@@ -191,7 +210,7 @@ function assertCapturedDomStillAuthorized(root, elements) {
   }
 }
 
-export function createVoltEdgeToolRegistry({ root, now = () => Date.now() } = {}) {
+export function createVoltEdgeToolRegistry({ root, includeActions = false, includeCheckout = false, now = () => Date.now() } = {}) {
   const elements = assertVoltEdgeRoot(root);
   const registry = new Map();
 
@@ -199,6 +218,14 @@ export function createVoltEdgeToolRegistry({ root, now = () => Date.now() } = {}
     name: "getPageState",
     effect: READ_ONLY_EFFECT,
     timeoutMs: 1000,
+    publicResult(snapshot) {
+      // Only these derived values from the authorized form may enter model history.
+      const quantity = snapshot.fields.quantityInput;
+      return {
+        productSelected: snapshot.fields.productSelect.length > 0,
+        quantity: /^\d{1,6}$/.test(quantity) ? Number(quantity) : null
+      };
+    },
     async handler(_arguments, { signal }) {
       if (signal.aborted) {
         fail("TOOL_ABORTED", "getPageState was aborted before reading the authorized DOM.", {
@@ -227,6 +254,7 @@ export function createVoltEdgeToolRegistry({ root, now = () => Date.now() } = {}
     }
   }));
 
+  if (includeActions) siteActions.register(registry, root, elements, () => assertCapturedDomStillAuthorized(root, elements), includeCheckout);
   return registry;
 }
 
@@ -265,6 +293,9 @@ function normalizeToolRegistry(toolRegistry) {
 export function createDeclarativeExecutor({
   validatedNetwork,
   toolRegistry,
+  confirmAction,
+  quoteScenario = false,
+  checkoutRequestId,
   now = () => Date.now(),
   setTimer = globalThis.setTimeout,
   clearTimer = globalThis.clearTimeout
@@ -285,10 +316,32 @@ export function createDeclarativeExecutor({
   const registry = normalizeToolRegistry(toolRegistry);
   const agents = new Map(validatedNetwork.network.tools.map((agent) => [agent.name, agent]));
   const schemas = validatedNetwork.validation.runtimeToolSchemas;
+  const catalog = new Map((validatedNetwork.actionCatalog?.actions ?? []).map(action => [action.name, action]));
+  const peers = new Set(validatedNetwork.validation.linkNames);
   const limits = validatedNetwork.network.metadata.execution_limits || {};
-  const maxDepth = limits.max_depth ?? limits.max_composition_depth;
-  const maxInvocations = limits.max_agent_invocations;
-  const executionTimeoutMs = limits.timeout_ms;
+  const maxDepth = Math.min(8, limits.max_depth ?? Infinity, limits.max_composition_depth);
+  const agentLimit = Math.min(32, limits.max_agent_invocations);
+  const actionMode = validatedNetwork.selectedNetwork === "voltedge_hardware_store" && typeof confirmAction === "function";
+  const imported = validatedNetwork.selectedNetwork === "imported_page";
+  const published = new Set(validatedNetwork.manifestEntry.publisher_actions ?? []);
+  const fieldMode = imported && (catalog.has("setPublicField") || published.size > 0) && typeof confirmAction === "function";
+  const generatedWrite = name => name === "setPublicField" || published.has(name) && catalog.get(name)?.effect === "reversible_write";
+  const quoteMax = limits.voltedge_quote_invocations;
+  const boundQuote = registry.get("exec_recalculate_quote");
+  const quoteEnabled = actionMode && boundQuote && siteActions.matches(
+    boundQuote, catalog.get(boundQuote.name), validatedNetwork.actionCatalog?.hitl_threshold
+  );
+  const boundCheckout = registry.get(CHECKOUT);
+  const checkoutEnabled = checkoutRequestId !== undefined && actionMode && boundCheckout
+    && siteActions.matches(boundCheckout, catalog.get(CHECKOUT), validatedNetwork.actionCatalog?.hitl_threshold);
+  if (checkoutRequestId !== undefined && !checkoutEnabled) {
+    fail("CHECKOUT_NOT_AUTHORIZED", "The validated local checkout and runtime consent are required for this request.");
+  }
+  const checkoutMax = limits.voltedge_checkout_invocations;
+  const maxInvocations = checkoutEnabled && Number.isSafeInteger(checkoutMax) ? Math.min(19, checkoutMax)
+    : quoteScenario && quoteEnabled && Number.isSafeInteger(quoteMax)
+    ? Math.min(13, quoteMax) : agentLimit;
+  const executionTimeoutMs = Math.min(60_000, limits.timeout_ms, checkoutEnabled ? limits.voltedge_checkout_timeout_ms ?? Infinity : Infinity);
   if (
     !Number.isInteger(maxDepth) || maxDepth <= 0
     || !Number.isInteger(maxInvocations) || maxInvocations <= 0
@@ -358,15 +411,18 @@ export function createDeclarativeExecutor({
     }
   });
 
-  function createExecutionContext() {
+  function createExecutionContext(sharedId) {
     const startedAt = now();
     const execution = {
-      executionId: `exec_${++executionSequence}`,
+      executionId: sharedId ?? (actionMode || fieldMode ? `exec_${crypto.randomUUID()}` : `exec_${++executionSequence}`),
+      receipts: [],
       startedAt,
       deadlineAt: startedAt + executionTimeoutMs,
       abortController: new AbortController(),
       currentAgent: null,
       agentChain: [],
+      inputs: [],
+      agentEntries: 0, handoffs: 0, toolCalls: 0, modelTurns: 0,
       invocationsConsumed: 0,
       activeInvocations: 0
     };
@@ -407,14 +463,21 @@ export function createDeclarativeExecutor({
   }
 
   function assertExecutionActive(execution) {
+    if (execution.externalSignal?.aborted) {
+      fail("CANCELLED", "The execution was cancelled.", { phase: "cancellation" });
+    }
     if (execution.abortController.signal.aborted || now() >= execution.deadlineAt) {
       if (!execution.abortController.signal.aborted) execution.abortController.abort();
       throw timeoutError();
     }
   }
 
-  function consumeInvocation(execution, context = {}) {
-    if (execution.invocationsConsumed >= maxInvocations) {
+  function consumeInvocation(execution, context = {}, count = 1, operation = "tool.dispatch") {
+    const agentTurns = execution.agentEntries + execution.modelTurns;
+    if (operation !== "tool.dispatch" && agentTurns >= agentLimit) {
+      throw new BudgetError("BUDGET_EXCEEDED", operation, "agent_invocations", agentTurns, agentLimit);
+    }
+    if (execution.invocationsConsumed + count > (execution.invocationLimit ?? maxInvocations)) {
       const error = new DeclarativeExecutionError(
         "BUDGET_EXCEEDED",
         `Shared execution budget ${maxInvocations} has been exhausted.`,
@@ -425,9 +488,13 @@ export function createDeclarativeExecutor({
         ...context,
         details: { maxInvocations, invocationsConsumed: execution.invocationsConsumed }
       });
+      error.blocked = { operation, metric: "execution_steps", consumed: execution.invocationsConsumed, limit: execution.invocationLimit ?? maxInvocations, reason: error.code };
       throw error;
     }
-    execution.invocationsConsumed += 1;
+    execution.invocationsConsumed += count;
+    if (operation === "router.post") execution.modelTurns++;
+    else if (operation === "tool.dispatch") execution.toolCalls++;
+    else { execution.agentEntries++; if (operation === "agent.delegate") execution.handoffs++; }
   }
 
   async function dispatchInternal(
@@ -451,30 +518,35 @@ export function createDeclarativeExecutor({
       ), context);
     }
 
-    const tool = registry.get(toolName);
+    const mcp = execution?.mcpScope;
+    const tool = mcp ? mcp.lookup(agentName, toolName) : registry.get(toolName);
     if (!tool) {
       return rejectInvocation(new DeclarativeExecutionError(
-        "TOOL_NOT_FOUND",
+        imported && !mcp && (catalog.get(toolName)?.enabled === false || published.has(toolName)) ? "ACTION_UNAVAILABLE" : "TOOL_NOT_FOUND",
         `Tool '${String(toolName)}' is not registered for execution.`,
         { path: "toolName", details: { toolName } }
       ), context);
     }
-    if (!agent.tools.includes(toolName)) {
+    if (mcp ? execution.currentAgent !== agentName : !agent.tools.includes(toolName)) {
       return rejectInvocation(new DeclarativeExecutionError(
         "TOOL_NOT_AUTHORIZED",
         `Agent '${agentName}' is not authorized to invoke '${toolName}'.`,
         { path: `$network.tools.${agentName}.tools`, details: { agentName, toolName } }
       ), context);
     }
-    if (tool.effect !== READ_ONLY_EFFECT) {
+    const managed = siteActions.has(tool.handler);
+    const schema = mcp ? tool.parameters : allowedSchema(toolName);
+    if ((!schema && !isReadOnly(toolName)) || (managed && execution?.currentAgent !== agentName)
+      || (generatedWrite(toolName) && (!managed || !fieldMode || !execution || execution.remoteScope))
+      || (published.has(toolName) && execution?.remoteScope)
+      || (toolName === CHECKOUT && !execution?.checkoutClaim)) {
       return rejectInvocation(new DeclarativeExecutionError(
         "WRITE_TOOL_NOT_ALLOWED",
-        `Tool '${toolName}' has effect '${tool.effect}' and cannot run in the read-only executor.`,
+        `Tool '${toolName}' is not enabled for read-only execution.`,
         { path: `toolRegistry.${toolName}.effect`, details: { effect: tool.effect } }
       ), context);
     }
 
-    const schema = schemas[toolName];
     if (!schema) {
       return rejectInvocation(new DeclarativeExecutionError(
         "TOOL_SCHEMA_NOT_VALIDATED",
@@ -500,6 +572,12 @@ export function createDeclarativeExecutor({
     try {
       assertExecutionActive(activeExecution);
       consumeInvocation(activeExecution, context);
+      if (generatedWrite(toolName)) {
+        const key = JSON.stringify([toolName, canonicalArguments(safeArguments)]);
+        const writes = activeExecution.fieldWrites ??= new Set();
+        if (writes.has(key)) throw new DeclarativeExecutionError("DUPLICATE_TOOL_CALL", "This field proposal was already processed in this run.");
+        writes.add(key);
+      }
     } catch (error) {
       if (error.code === "TIMEOUT") {
         emit("tool.timed_out", { ...context, details: { timeoutMs: executionTimeoutMs } });
@@ -531,13 +609,23 @@ export function createDeclarativeExecutor({
 
     let timerId;
     let timeoutTriggered = false;
-    const handlerPromise = Promise.resolve().then(() => tool.handler(safeArguments, {
-      signal: activeExecution.abortController.signal,
-      invocationId,
-      agentName,
-      toolName,
-      executionContext: snapshotExecution(activeExecution)
-    }));
+    const attempt = managed ? siteActions.prepare(tool, safeArguments, activeExecution.executionId, confirmAction, () => {
+      assertExecutionActive(activeExecution);
+      if (now() - startedAt >= timeoutMs) throw timeoutError();
+    }, activeExecution.abortController.signal, now, activeExecution.checkoutClaim, startedAt + timeoutMs) : null;
+    const handlerPromise = Promise.resolve().then(() => {
+      assertExecutionActive(activeExecution);
+      if (attempt) return attempt.run();
+      return tool.handler(safeArguments, {
+        signal: activeExecution.abortController.signal, invocationId, agentName, toolName,
+        executionContext: snapshotExecution(activeExecution)
+      });
+    });
+    let onCancel;
+    const cancellation = new Promise((_, reject) => {
+      onCancel = () => reject(new DeclarativeExecutionError("CANCELLED", "The execution was cancelled."));
+      activeExecution.externalSignal?.addEventListener("abort", onCancel, { once: true });
+    });
     const timeoutPromise = new Promise((_, reject) => {
       timerId = setTimer(() => {
         timeoutTriggered = true;
@@ -551,10 +639,16 @@ export function createDeclarativeExecutor({
     });
 
     try {
-      const output = await Promise.race([handlerPromise, timeoutPromise]);
-      const safeOutput = deepFreeze(cloneJson(output, "$result.output"));
-      stats.completed += 1;
+      const output = await Promise.race([handlerPromise, timeoutPromise, cancellation]);
+      assertExecutionActive(activeExecution);
       const durationMs = Math.max(0, now() - startedAt);
+      if (durationMs >= timeoutMs) {
+        activeExecution.abortController.abort();
+        throw timeoutError("The tool exceeded its execution deadline.");
+      }
+      const safeOutput = attempt ? attempt.finish("verified_success", output) : deepFreeze(cloneJson(output, "$result.output"));
+      if (attempt) activeExecution.receipts.push(safeOutput);
+      stats.completed += 1;
       emit("tool.succeeded", { ...context, details: { durationMs } });
       return deepFreeze({
         status: "success",
@@ -565,6 +659,23 @@ export function createDeclarativeExecutor({
         durationMs
       });
     } catch (error) {
+      if (attempt) {
+        const reason = activeExecution.externalSignal?.aborted ? "CANCELLED"
+          : error instanceof DeclarativeExecutionError || error instanceof VoltEdgeActionError ? error.code : "HANDLER_FAILED";
+        const ambiguous = attempt.started && reason !== "ACTION_STATE_MISMATCH";
+        const code = ambiguous ? "ACTION_OUTCOME_UNKNOWN" : reason;
+        const receipt = attempt.finish(ambiguous ? "unknown" : "confirmed_failure", {
+          mutationStarted: attempt.started, reason
+        });
+        if (reason !== "DUPLICATE_CHECKOUT_REQUEST") activeExecution.receipts.push(receipt);
+        stats.failed += 1;
+        if (reason === "TIMEOUT") stats.timedOut += 1;
+        emit("tool.failed", { ...context, details: { code, request_id: receipt.request_id } });
+        throw new DeclarativeExecutionError(code, "The site action did not produce verified success.", { details: { receipt } });
+      }
+      if (activeExecution.externalSignal?.aborted) {
+        throw new DeclarativeExecutionError("CANCELLED", "The execution was cancelled.");
+      }
       if (timeoutTriggered || (error instanceof DeclarativeExecutionError && error.code === "TIMEOUT")) {
         stats.timedOut += 1;
         emit("tool.timed_out", { ...context, details: { timeoutMs } });
@@ -577,9 +688,13 @@ export function createDeclarativeExecutor({
             });
       }
       stats.failed += 1;
+      if (mcp && (error instanceof McpError || error instanceof BudgetError)) throw error;
+      const fieldUnavailable = toolName === "readPublicField" && validatedNetwork.selectedNetwork === "imported_page" && !mcp;
+      if (!mcp && published.has(toolName) && error instanceof VoltEdgeActionError)
+        throw new DeclarativeExecutionError(error.code, "The publisher handler could not produce a public result.");
       const structured = new DeclarativeExecutionError(
-        "HANDLER_FAILED",
-        `Tool '${toolName}' failed without producing a successful result.`,
+        fieldUnavailable ? "PUBLIC_FIELD_UNAVAILABLE" : "HANDLER_FAILED",
+        fieldUnavailable ? "The live field or its current value is outside the reviewed projection." : `Tool '${toolName}' failed without producing a successful result.`,
         {
           phase: "handler",
           path: `toolRegistry.${toolName}.handler`,
@@ -590,6 +705,7 @@ export function createDeclarativeExecutor({
       emit("tool.failed", { ...context, details: { code: structured.code } });
       throw structured;
     } finally {
+      activeExecution.externalSignal?.removeEventListener("abort", onCancel);
       clearTimer(timerId);
       stats.active = Math.max(0, stats.active - 1);
       activeExecution.activeInvocations = Math.max(0, activeExecution.activeInvocations - 1);
@@ -598,6 +714,29 @@ export function createDeclarativeExecutor({
 
   function dispatch(request) {
     return dispatchInternal(request);
+  }
+
+  function isReadOnly(name) {
+    const action = catalog.get(name);
+    if (published.has(name)) return imported && siteActions.matchesPublisherRead(registry.get(name), action);
+    return registry.get(name)?.effect === READ_ONLY_EFFECT
+      && name !== "setPublicField" && !siteActions.has(registry.get(name)?.handler)
+      && !(validatedNetwork.selectedNetwork === "voltedge_hardware_store" && (name === "exec_recalculate_quote" || name === CHECKOUT))
+      && (!action || (action.enabled !== false && !action.requires_user_confirmation && action.effect === READ_ONLY_EFFECT));
+  }
+
+  function allowedSchema(name) {
+    const tool = registry.get(name);
+    const action = catalog.get(name);
+    if (name === CHECKOUT && !checkoutEnabled) return null;
+    if (tool && (generatedWrite(name) ? fieldMode : actionMode) && siteActions.matches(tool, action, validatedNetwork.actionCatalog?.hitl_threshold)) {
+      return action.input_schema;
+    }
+    if (!isReadOnly(name)) return null;
+    if (published.has(name)) return action.input_schema;
+    if (name === "readPublicField" && validatedNetwork.selectedNetwork === "imported_page")
+      return action?.enabled === true && tool.parameters === action.input_schema ? action.input_schema : null;
+    return Object.hasOwn(schemas, name) ? schemas[name] : null;
   }
 
   function delegationError(execution, code, message, path, details) {
@@ -616,7 +755,7 @@ export function createDeclarativeExecutor({
 
   function startAgent(execution, agentName) {
     assertExecutionActive(execution);
-    consumeInvocation(execution, { agentName });
+    consumeInvocation(execution, { agentName }, 1, "agent.start");
     execution.agentChain.push(agentName);
     execution.currentAgent = agentName;
     emit("agent.started", {
@@ -630,7 +769,7 @@ export function createDeclarativeExecutor({
     });
   }
 
-  function delegateAgent(execution, targetAgentName) {
+  function delegateAgent(execution, targetAgentName, invocationCost = 1, inputKey) {
     const sourceAgentName = execution.currentAgent;
     const sourceAgent = agents.get(sourceAgentName);
     if (!agents.has(targetAgentName)) {
@@ -651,7 +790,7 @@ export function createDeclarativeExecutor({
         { sourceAgent: sourceAgentName, targetAgent: targetAgentName }
       );
     }
-    if (execution.agentChain.includes(targetAgentName)) {
+    if (execution.agentChain.some((name, i) => name === targetAgentName && execution.inputs[i] === inputKey)) {
       delegationError(
         execution,
         "DELEGATION_CYCLE",
@@ -672,7 +811,7 @@ export function createDeclarativeExecutor({
     }
     try {
       assertExecutionActive(execution);
-      consumeInvocation(execution, { agentName: sourceAgentName });
+      consumeInvocation(execution, { agentName: sourceAgentName }, invocationCost, "agent.delegate");
     } catch (error) {
       emit("delegation.rejected", {
         execution,
@@ -687,6 +826,7 @@ export function createDeclarativeExecutor({
       details: { fromAgent: sourceAgentName, toAgent: targetAgentName }
     });
     execution.agentChain.push(targetAgentName);
+    execution.inputs.push(inputKey);
     execution.currentAgent = targetAgentName;
     emit("agent.started", {
       execution,
@@ -768,6 +908,114 @@ export function createDeclarativeExecutor({
     });
   }
 
+  // The model never receives this session. The loop uses the same dispatcher,
+  // delegation stack, invocation counter and deadline as deterministic execution.
+  function openAgentSession(signal, peerScope, mcpScope, rootKey, runDeadline = Infinity) {
+    if (peerScope) claimPeerSession(peerScope, validatedNetwork, signal);
+    if (mcpScope) claimMcpSession(mcpScope, validatedNetwork, signal);
+    const execution = createExecutionContext(peerScope?.executionId);
+    execution.remoteScope = Boolean(peerScope || mcpScope);
+    execution.deadlineAt = Math.min(execution.deadlineAt, runDeadline);
+    if (mcpScope) {
+      execution.mcpScope = mcpScope;
+      execution.deadlineAt = Math.min(execution.deadlineAt, now() + mcpScope.remaining());
+    }
+    if (peerScope) {
+      execution.invocationLimit = Math.min(maxInvocations, peerScope.limits.max_agent_invocations);
+      execution.deadlineAt = Math.min(execution.deadlineAt, now() + peerScope.remaining());
+    }
+    execution.externalSignal = signal;
+    startAgent(execution, validatedNetwork.validation.frontMan);
+    execution.inputs.push(rootKey);
+    if (checkoutEnabled) {
+      try { execution.checkoutClaim = siteActions.reserveCheckout(boundCheckout.handler, checkoutRequestId); }
+      catch (error) {
+        executions.delete(execution.executionId);
+        fail(error.code, "The local checkout request could not be reserved.");
+      }
+    }
+    const cancel = () => execution.abortController.abort();
+    signal?.addEventListener("abort", cancel, { once: true });
+
+    function definitions() {
+      if (mcpScope) return mcpScope.definitions(execution.currentAgent);
+      const tools = [];
+      for (const name of new Set(agents.get(execution.currentAgent).tools)) {
+        if (typeof name !== "string" || peers.has(name) || execution.remoteScope && (name === "setPublicField" || published.has(name))) continue;
+        const target = agents.get(name);
+        if (target && !registry.has(name) && !catalog.has(name)) {
+          const { description, parameters } = target.function;
+          tools.push({ type: "function", function: { name, description, parameters } });
+        } else if (!target) {
+          const parameters = allowedSchema(name);
+          if (parameters) tools.push({ type: "function", function: { name, parameters,
+            ...(published.has(name) ? {description:catalog.get(name).description} : {}) } });
+        }
+      }
+      return tools;
+    }
+
+    let currentPeer = null;
+    return Object.freeze({
+      get agent() { return agents.get(execution.currentAgent); },
+      get consumed() { return execution.invocationsConsumed; },
+      get accounting() { return { agent_entries: execution.agentEntries, delegations: execution.handoffs, tool_calls: execution.toolCalls,
+        agent_invocations: execution.agentEntries + execution.modelTurns, agent_limit: Math.min(agentLimit, peerScope?.limits.max_agent_invocations ?? agentLimit), step_limit: execution.invocationLimit ?? maxInvocations,
+        depth_limit: Math.min(maxDepth, peerScope?.limits.max_composition_depth ?? maxDepth), timeout_ms: executionTimeoutMs }; },
+      remaining() { assertExecutionActive(execution); return Math.max(1, execution.deadlineAt - now()); },
+      get receipts() { return Object.freeze([...execution.receipts]); },
+      get signal() { return execution.abortController.signal; },
+      definitions,
+      checkActive() { assertExecutionActive(execution); },
+      async visitPeerAgent(agent, visit, inputKey) {
+        if (!peerScope || peerScope.agent(agent.name) !== agent) fail("UNVALIDATED_PEER", "A validated peer agent is required.");
+        if (currentPeer ? !peerScope.definitions(currentPeer).some(t => t.function.name === agent.name)
+          : execution.currentAgent !== validatedNetwork.validation.frontMan || agent !== peerScope.front) {
+          fail("DELEGATION_NOT_AUTHORIZED", "This peer delegation is not declared.");
+        }
+        const target = peerScope.agentId(agent.name);
+        if (execution.agentChain.some((name, i) => name === target && execution.inputs[i] === inputKey)) fail("DELEGATION_CYCLE", "Identical active peer invocation.");
+        peerScope.enter(execution.agentChain.length);
+        assertExecutionActive(execution);
+        consumeInvocation(execution, { agentName: execution.currentAgent }, 2, "agent.delegate");
+        execution.currentAgent = target;
+        execution.inputs.push(inputKey);
+        execution.agentChain.push(execution.currentAgent);
+        const parentPeer = currentPeer;
+        currentPeer = agent;
+        try { return await visit(); }
+        finally { currentPeer = parentPeer; execution.inputs.pop(); execution.agentChain.pop(); execution.currentAgent = execution.agentChain.at(-1); }
+      },
+      chargeInference() {
+        assertExecutionActive(execution);
+        consumeInvocation(execution, { agentName: execution.currentAgent }, 1, "router.post");
+        return Math.max(1, execution.deadlineAt - now());
+      },
+      async dispatch(name, args) {
+        const result = await dispatchInternal({ agentName: execution.currentAgent, toolName: name, arguments: args }, execution);
+        const project = (mcpScope ? mcpScope.lookup(execution.currentAgent, name) : registry.get(name)).publicResult;
+        return project ? project(result.output) : { completed: true };
+      },
+      async delegate(name, visit, inputKey) {
+        // A model-directed handoff consumes one delegation and one agent entry.
+        delegateAgent(execution, name, 2, inputKey);
+        try {
+          return await visit();
+        } finally {
+          execution.inputs.pop();
+          execution.agentChain.pop();
+          execution.currentAgent = execution.agentChain.at(-1);
+        }
+      },
+      close() {
+        execution.checkoutClaim?.close();
+        signal?.removeEventListener("abort", cancel);
+        execution.abortController.abort();
+        executions.delete(execution.executionId);
+      }
+    });
+  }
+
   function executeFrontTool(toolName, argumentsValue = {}) {
     return dispatch({
       agentName: validatedNetwork.validation.frontMan,
@@ -801,6 +1049,7 @@ export function createDeclarativeExecutor({
     dispatch,
     executeFrontTool,
     executeDelegationPath,
+    openAgentSession,
     executeVoltEdgeDiagnostic,
     getTrace,
     getExecutionContext,
