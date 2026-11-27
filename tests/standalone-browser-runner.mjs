@@ -207,7 +207,18 @@ try {
     }
     const wait = expression => until(() => js(expression), expression);
     async function press(selector) {
-      await js("document.querySelector(" + JSON.stringify(selector) + ").focus()");
+      const literal = JSON.stringify(selector);
+      const route = await js(`(() => {
+        const control = document.querySelector(${literal});
+        const panel = control?.closest(".ide-workspace > .panel");
+        if (!panel?.hidden) return "";
+        return panel.querySelector("h2").id;
+      })()`);
+      if (route) {
+        await js("document.querySelector('.pipeline-steps a[href=\"#" + route + "\"]').click()");
+        await wait("!document.getElementById(" + JSON.stringify(route) + ").closest('.panel').hidden");
+      }
+      await js("document.querySelector(" + literal + ").focus()");
       const key = { key: " ", code: "Space", windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32 };
       for (const type of ["keyDown", "keyUp"]) await cdp("Input.dispatchKeyEvent", { ...key, type });
     }
@@ -271,6 +282,12 @@ try {
       }
       assert.doesNotMatch(await readFile(join(dir, "index.html"), "utf8"), /rawHtmlInput|exportBundleBtn|studioChatLog/);
       await press("#closeBundleModalBtn"); return names;
+    }
+    if (process.argv.includes("--wizard")) {
+      const { checkWizard } = await import("./wizard-browser.mjs");
+      evidence.wizard = await checkWizard({ js, wait, press, nav, cdp, root, studio, host, download });
+      assert.equal(posts.length, 0);
+      return;
     }
     // Exercise the editor's normal form with the same loopback HTTP fixture as the downloaded website.
     const studioLog = "document.querySelector('#sandboxChatLog').textContent";

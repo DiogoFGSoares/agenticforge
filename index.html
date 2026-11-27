@@ -989,16 +989,22 @@
       <a class="step-pill" id="stepPill2" href="#discoverTitle" aria-controls="discoverStage">Discover</a>
       <a class="step-pill" id="stepPill3" href="#panel2Title" aria-controls="configureStage">Configure</a>
       <a class="step-pill" id="stepPill4" href="#panel3Title">Test</a>
-      <a class="step-pill" href="#exportTitle">Export</a>
+      <a class="step-pill" href="#exportTitle">Your Website</a>
       <a class="step-pill" href="#panel4Title">Advanced</a>
     </nav>
 
     <div class="topbar-actions">
       <button type="button" class="btn btn-secondary" id="copyFullAppHtmlBtn" title="Copy the published AgenticForge editor HTML source">📋 Copy studio HTML</button>
+      <output id="studioCopyStatus" role="status"></output>
     </div>
   </header>
 
-  <!-- Main 4-Panel IDE Workspace -->
+  <section class="wizard-bar" aria-label="Guided workflow">
+    <div class="wizard-progress"><span id="wizardPosition">Step 1 of 5</span><progress id="wizardProgress" value="1" max="5" aria-label="Workflow progress"></progress></div>
+    <p id="wizardHint">Upload HTML, paste a document or start with VoltEdge.</p>
+    <div class="wizard-actions"><button type="button" class="btn btn-secondary" id="wizardBack" disabled>Back</button>
+      <button type="button" class="btn btn-primary" id="wizardNext" disabled>Continue</button></div>
+  </section>
   <main class="ide-workspace">
 
     <section class="panel intake" aria-label="Document workspace">
@@ -1074,8 +1080,8 @@
             <code id="mathInspToolName"></code>
             <code id="mathInspSelector" class="selector-code"></code>
             <span class="badge" id="mathInspBadge"></span>
-            <div class="math-breakdown-row" id="mathInspFormulaA"></div>
-            <div class="math-breakdown-row" id="mathInspFormulaR"></div>
+            <details class="score-details"><summary>Scoring details</summary><div class="math-breakdown-row" id="mathInspFormulaA"></div>
+            <div class="math-breakdown-row" id="mathInspFormulaR"></div></details>
             <button type="button" class="btn btn-primary" id="mathInspRunBtn">Test tool in Playground</button>
           </div>
         <div class="formula-box">
@@ -1152,7 +1158,7 @@
       </div>
     </section>
 
-    <section id="configureStage" class="panel configure" aria-labelledby="panel2Title">
+    <section id="configureStage" class="panel configure" aria-labelledby="panel2Title" hidden>
       <header class="configure-head">
         <h2 id="panel2Title" tabindex="-1">Configure</h2>
         <nav aria-label="Configuration areas">
@@ -1255,7 +1261,7 @@
         <button type="button" class="btn btn-secondary" id="openLlmSettingsBtn">Configure LLM router</button>
       </section>
     </section>
-    <section id="testStage" class="panel workflow-stage" aria-labelledby="panel3Title">
+    <section id="testStage" class="panel workflow-stage" aria-labelledby="panel3Title" hidden>
       <header class="workflow-head"><h2 id="panel3Title" tabindex="-1">Test · Playground</h2><div><output id="runState" role="status">Idle</output> <span class="badge" id="sandboxActiveSiteBadge">Preparing target…</span>
             <button type="button" class="btn btn-secondary btn-sm" id="clearSandboxLogBtn" title="Reset sandbox trace and counters">🧹 Reset</button></div></header>
           <!-- Panel 3 Runtime Execution Telemetry Strip (Sec 3.1 & Sec 5) -->
@@ -1331,11 +1337,15 @@
         </section>
       </div>
     </section>
-    <section id="exportStage" class="panel workflow-stage" aria-labelledby="exportTitle">
-      <header class="workflow-head"><div><h2 id="exportTitle" tabindex="-1">Export</h2><output id="exportValidation"></output></div>
-        <button type="button" class="btn btn-accent" id="exportBundleBtn">Review and export ZIP</button></header>
+    <section id="exportStage" class="panel workflow-stage" aria-labelledby="exportTitle" hidden>
+      <header class="workflow-head"><div><h2 id="exportTitle" tabindex="-1">Your Website</h2><output id="exportValidation"></output></div>
+        <div class="website-actions"><a href="#panel3Title" class="btn btn-secondary">Test agents</a>
+          <a href="#generatedFilesHeading" class="btn btn-secondary">View generated files</a>
+          <button type="button" class="btn btn-accent" id="exportBundleBtn">Download website ZIP</button></div></header>
+      <section class="work-card" aria-labelledby="websitePreviewTitle"><div class="workflow-head"><h3 id="websitePreviewTitle">Live website preview</h3>
+        <output id="websiteSummary"></output></div><div id="websitePreview"><a id="websitePreviewLink" href="#tabBtnPreview">Open live controls in Import</a></div></section>
       <output id="exportFeedback" role="status"></output>
-      <section class="work-card"><div class="workflow-head"><h3>Generated artifacts</h3>
+      <section class="work-card"><div class="workflow-head"><h3 id="generatedFilesHeading" tabindex="-1">Generated files</h3>
         <button type="button" class="btn btn-secondary" id="copyCodeBtn">Copy active file</button></div>
         <div class="subtabs" role="group" aria-label="Generated project files">
           <button type="button" class="subtab active" data-codetab="manifestJson">agent-manifest.json</button>
@@ -1350,7 +1360,7 @@
         <div class="reference-file"><span>Studio reference file</span> <button type="button" class="subtab" data-codetab="studioNetwork">devstudio.network.json</button></div>
       </section>
     </section>
-    <section id="advancedStage" class="panel workflow-stage" aria-labelledby="panel4Title">
+    <section id="advancedStage" class="panel workflow-stage" aria-labelledby="panel4Title" hidden>
       <header class="workflow-head"><h2 id="panel4Title" tabindex="-1">Advanced</h2>
         <span class="badge" id="specComplianceBadge">MVP Profile 0.2: Implementation In Progress</span></header>
       <div class="advanced-layout">
@@ -2164,35 +2174,8 @@
     let generationStatus = 'Generating target…';
     const ui = id => document.getElementById(id);
 
-    function showIntakeStage(hash) {
-      const target = ui(hash.slice(1));
-      presentWorkflow(target);
-      const discover = target === ui('discoverTitle') || target === ui('scanDomBtn') || ui('discoverStage').contains(target);
-      const importing = !hash || target === ui('panel1Title') || target === ui('tabBtnPreview') || target === ui('rawHtmlInput') || ui('importStage').contains(target);
-      if (target === ui('tabBtnPreview')) target.click();
-      const configure = ui('configureStage').contains(target);
-      if (configure && ui('publicationIntegrations').contains(target)) ui('publicationIntegrations').open = true;
-      for (const [id, current] of [['stepPill1', importing], ['stepPill2', discover], ['stepPill3', configure]]) {
-        if (current) ui(id).setAttribute('aria-current', 'step');
-        else ui(id).removeAttribute('aria-current');
-      }
-      if (!discover && !importing) return;
-      ui('discoverStage').hidden = ui('discoverTitle').hidden = !discover;
-      ui('importStage').hidden = ui('panel1Title').hidden = discover;
-      ui('importStage').closest('.intake').dataset.view = discover ? 'discover' : 'import';
-    }
-    for (const id of ['stepPill1', 'stepPill2', 'stepPill3']) {
-      ui(id).addEventListener('click', event => {
-        if (!(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) showIntakeStage(ui(id).hash);
-      });
-    }
-    window.addEventListener('hashchange', () => {
-      const target = ui(location.hash.slice(1));
-      const wasHidden = target && !target.getClientRects().length;
-      showIntakeStage(location.hash);
-      if (wasHidden && target.getClientRects().length) target.focus();
-    });
-    showIntakeStage(location.hash);
+    const wizard = presentWorkflow();
+    const showIntakeStage = hash => wizard.show(hash);
 
     function showDocumentSource(label, templateKey = null) {
       AppState.inspectionPinned = false;
@@ -2298,6 +2281,10 @@
       ui('p4StateWire').textContent = currentBundle ? currentBundle.routes.size + ' authorized tools' : 'Unavailable';
       ui('p1ScanStatusBadge').textContent = generationStatus;
       ui('exportValidation').textContent = generationStatus;
+      wizard.setDocumentReady(Boolean(net && currentBundle.hasPreviewElement));
+      ui('websiteSummary').textContent = net ? net.validation.agentNames.length + ' agents · ' +
+        net.validation.frontMan + ' coordinates · ' + currentBundle.routes.size + ' authorized tools' : 'Awaiting a validated network';
+      ui('websitePreview').hidden = !net;
       ui('p1ScanStatusBadge').dataset.state = net ? 'valid' : generationStatus.startsWith('Generation blocked') ? 'blocked' : 'pending';
     }
 
@@ -2376,6 +2363,7 @@
         if (controller.signal.aborted) return;
         registry = liveRegistry;
         candidate.routes = live.routes;
+        candidate.hasPreviewElement = Boolean(fragment.content.firstElementChild);
         currentBundle = candidate;
         displayFieldReview(candidate);
         if (!input.store) {
@@ -2799,7 +2787,7 @@
     }
 
     document.getElementById('copyFullAppHtmlBtn').addEventListener('click', async () => {
-      const feedback = document.getElementById('exportFeedback');
+      const feedback = document.getElementById('studioCopyStatus');
       try {
         const response = await fetch('./index.html', { mode: 'same-origin', credentials: 'omit', redirect: 'error' });
         if (!response.ok) throw new Error('Studio source unavailable.');
@@ -2905,6 +2893,7 @@
       picker.value = cap.toolName;
       showArgumentHint();
       switchP3Tab('trace');
+      showIntakeStage('#panel3Title');
       location.hash = 'panel3Title';
       const action = actionFor(cap);
       if ((cap.tag !== 'button' || action.input_schema?.required?.length) && !args.value.trim()) {
@@ -3101,7 +3090,13 @@
     }
 
     ui('configureRunRouter').onclick = () => ui('openLlmSettingsBtn').click();
-    ui('checkRunRouter').onclick = pingAndDiagnoseRouter;
+    ui('checkRunRouter').onclick = () => {
+      if (!configurationIssue(llmConfig)) {
+        showIntakeStage('#panel4Title');
+        location.hash = 'panel4Title';
+      }
+      return pingAndDiagnoseRouter();
+    };
     ui('openLlmSettingsBtn').addEventListener('click', () => {
       fillRouterSettings();
       ui('settingsFeedback').textContent = configurationIssue(llmConfig);
@@ -3299,6 +3294,7 @@
     });
 
     window.addEventListener('DOMContentLoaded', () => {
+      showIntakeStage(location.hash);
       let saved;
       try { saved = localStorage.getItem(profileKey); } catch { /* Origin storage may be disabled. */ }
       llmConfig = { ...restoreProfile(saved), apiKey: '' };

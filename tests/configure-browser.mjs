@@ -16,7 +16,21 @@ export async function checkConfigure({ js, wait, nav, press, cdp, root, studio }
   await nav(studio + "/#panel2Title");
   await valid("voltedge_hardware_store");
   for (const [width,height] of [[1440,960],[768,1024],[360,900]]) {
+    if (width === 768) {
+      // Resize is delivered before the media-query change notification. Exercise
+      // a selection in that window, then observe the final state after delivery.
+      await js(`window.resizeSelection = new Promise(resolve => {
+        window.addEventListener("resize", () => {
+          const node = document.querySelector('#topologySvg [data-name="State_Form_Specialist"]');
+          node.dispatchEvent(new MouseEvent("click", {bubbles:true}));
+          const inspector = document.querySelector("#agentNodeInspector");
+          const atSelection = [matchMedia("(max-width:960px)").matches, inspector.open];
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve([...atSelection, inspector.open])));
+        }, {once:true});
+      }); void 0`);
+    }
     await cdp("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    if (width === 768) assert.deepEqual(await js("window.resizeSelection"), [true,true,true], "A late breakpoint update closed the selected inspector");
     await wait("matchMedia('(max-width:600px)').matches === " + String(width <= 600));
     if (width === 360) {
       await wait("document.querySelector('#topologySvg [role=listitem]')");

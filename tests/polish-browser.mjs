@@ -75,7 +75,15 @@ export async function checkPolish({ js, wait, nav, press, send, cdp, root, studi
   await key("Escape",27);
   for (const [width,height] of [[360,900],[768,1024],[1440,960]]) {
     await cdp("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
-    await stage("exportTitle");await press("#exportBundleBtn");await wait("document.querySelector('#hitlModalBackdrop').matches(':modal')");
+    await stage("exportTitle");
+    assert.ok(await js(`(() => {
+      const field = document.querySelector("#publicFields select");
+      field.focus(); field.scrollIntoView({block:"center"});
+      const rect = field.getBoundingClientRect();
+      return location.hash === "#exportTitle" && field.value === "South" && document.activeElement === field &&
+        rect.width > 0 && rect.height > 0 && document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2) === field;
+    })()`), "Live District control must be visible and focusable on Your Website without moveBefore");
+    await press("#exportBundleBtn");await wait("document.querySelector('#hitlModalBackdrop').matches(':modal')");
     assert.equal(await js("document.activeElement.id"),"hitlRejectBtn");
     await key("Tab",9); assert.equal(await js("document.activeElement.id"),"hitlApproveBtn");
     const fits=await js("(()=>{const r=document.querySelector('#hitlModalBackdrop .modal-card').getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight+1})()");

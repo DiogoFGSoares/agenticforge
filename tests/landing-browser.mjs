@@ -65,12 +65,17 @@ export async function checkLanding({ js, wait, nav, cdp, nested, root, studio })
     assert.equal(await js("location.href"), editor);
     assert.equal(await js("getComputedStyle(document.querySelector('.step-pill')).transitionDuration"), "0s");
     const items = await js("Array.from(document.querySelectorAll('.pipeline-steps a'), a => [a.textContent,a.hash])");
-    assert.deepEqual(items.map(([label]) => label), ["Import", "Discover", "Configure", "Test", "Export", "Advanced"]);
+    assert.deepEqual(items.map(([label]) => label), ["Import", "Discover", "Configure", "Test", "Your Website", "Advanced"]);
     assert.ok(await js("Array.from(document.querySelectorAll('.pipeline-steps a')).every(a => a.offsetHeight >= 24 && a.getBoundingClientRect().right <= innerWidth)"));
     await capture("studio-" + width, width, false);
+    // A visible fragment can receive native focus before the wizard handles
+    // hashchange. Finish that navigation before sending the next keyboard input.
+    await js("window.completedStageHash = ''; addEventListener('hashchange', () => { window.completedStageHash = location.hash; })");
     for (const [, hash] of items) {
       await activate('.pipeline-steps a[href="' + hash + '"]');
+      await wait("window.completedStageHash === " + JSON.stringify(hash));
       await wait("document.activeElement.id === " + JSON.stringify(hash.slice(1)));
+      assert.equal(await js("document.querySelector('.pipeline-steps [aria-current]').hash"),hash);
     }
     assert.ok(await js("!document.querySelector('.modal-backdrop.open, dialog[open]')"));
     assert.equal(await js("document.querySelector('#llmModeBadge').textContent"), "CONFIGURATION REQUIRED");

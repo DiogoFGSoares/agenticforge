@@ -46,6 +46,7 @@ export async function checkWorkflow({ js, wait, nav, press, cdp, root, studio })
   }
   assert.equal(await js("document.querySelector('#sandboxChatLog').textContent"),history);
   assert.equal(await js("document.querySelector('#p3ReceiptsList').textContent"),receipts);
+  await stage("panel3Title");
   assert.ok(await js("originalQty===document.querySelector('#playPreview #quantityInput') && originalQty.value==='3'"));
   await stage("exportTitle"); await press("#exportBundleBtn");
   await wait("document.querySelector('#hitlModalBackdrop').matches(':modal')");

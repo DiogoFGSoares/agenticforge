@@ -58,6 +58,12 @@ function describeNode(name, kind, bundle, reference, graph, links) {
 export function createConfigureGraph(onSelect) {
   const svg = element("topologySvg"), inspector = element("agentNodeInspector");
   const selection = { target: "", studio: "" };
+  let compactLayout;
+  function syncInspectorLayout() {
+    if (compactLayout === compact.matches) return;
+    compactLayout = compact.matches;
+    inspector.open = !compactLayout;
+  }
   let current;
   function draw({ bundle, reference, graph, generationStatus }) {
     current = { bundle, reference, graph, generationStatus };
@@ -98,6 +104,8 @@ export function createConfigureGraph(onSelect) {
       element("testPeerHandoffBtn").hidden = !(kind === "peer" && links[name]?.startsWith("./"));
       element("agentInspTools").textContent = "";
       if (interactive) {
+        // Consume a pending breakpoint transition before honoring this selection.
+        syncInspectorLayout();
         inspector.open = true;
         if (compact.matches) inspector.querySelector("summary").focus();
       }
@@ -120,8 +128,8 @@ export function createConfigureGraph(onSelect) {
     select(nodes.some(node => node.dataset.name === selection[mode]) ? selection[mode] : graph?.metadata.front_man, false);
     if (previousFocus) nodes.find(node => node.dataset.name === previousFocus)?.focus({ preventScroll: true });
   }
-  inspector.open = !compact.matches;
-  compact.addEventListener("change", () => { inspector.open = !compact.matches; });
+  syncInspectorLayout();
+  compact.addEventListener("change", syncInspectorLayout);
   mobile.addEventListener("change", () => { if (current) draw(current); });
   return draw;
 }
