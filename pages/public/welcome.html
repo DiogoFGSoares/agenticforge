@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; script-src 'self' 'sha256-KeORD8PgxIn090UNAbvy0NTDwI+ocDi84zAOHmtU1is='; style-src 'self'; font-src 'self'; img-src 'self' data:; frame-src 'none'; connect-src 'none'">
+  <script>
+    if (location.pathname.endsWith('/welcome.html')) {
+      history.replaceState(history.state, '', './' + location.search + location.hash);
+    }
+  </script>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Turn HTML into an agent network and export a standalone agentic website with AgenticForge, a browser-based studio.">
+  <title>AgenticForge — From HTML to an agentic website</title>
+  <link rel="stylesheet" href="./design-system.css">
+  <link rel="stylesheet" href="./landing.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="masthead frame">
+    <a class="wordmark" href="./welcome.html" aria-label="AgenticForge home"><span class="forge-mark" aria-hidden="true"></span>Agentic<span>Forge</span></a>
+    <nav aria-label="Page navigation"><a href="#workflow">Workflow</a><a href="#voltedge">Network example</a></nav>
+  </header>
+  <main id="main" class="frame" tabindex="-1">
+    <section class="hero" aria-labelledby="headline">
+      <div class="intro">
+        <p class="kicker"><span class="rule" aria-hidden="true"></span>Open Agentic Web Studio</p>
+        <h1 id="headline">Give your HTML<br>an <em>agent network.</em></h1>
+        <p class="lede">Turn a page into a standalone agentic website. Discover its controls, choose what agents can do, and test the result in your browser.</p>
+        <div class="actions"><a class="button primary" href="./index.html">Open Studio</a><a class="button secondary" href="./index.html#topologySvg">Explore VoltEdge</a></div>
+        <p class="router-note">Import and export without an LLM router. To run agents, enter an endpoint, a model and a key if your provider requires one.</p>
+      </div>
+      <figure class="network" id="voltedge" aria-labelledby="network-title" tabindex="-1">
+        <figcaption><svg class="network-symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8v8l7 4 7-4V8l-7-4zM5 8l7 4 7-4m-7 4v8"/></svg><h2 id="network-title">VoltEdge</h2><span class="kind">Network map</span></figcaption>
+        <div class="blueprint">
+          <div class="coordinator" data-node="FrontDesk_Coordinator">
+            <svg class="stack" viewBox="0 0 120 90" aria-hidden="true" focusable="false">
+              <path d="m10 58 50-25 50 25-50 26z" fill="#163c2e" stroke="#468e6d"/>
+              <path d="m10 47 50-25 50 25-50 26z" fill="#23563f" stroke="#83cba8"/>
+              <path d="m10 35 50-25 50 25-50 26z" fill="#93edbb" stroke="#c4f6d5"/>
+              <g fill="none" stroke="#285f45" stroke-width="2.6" stroke-linejoin="round">
+                <path d="m40 37 15-8 14 7-15 8zm12-9 15-8 14 7-15 8z"/>
+              </g>
+            </svg>
+            <span class="role">Front agent</span><strong>Front desk coordinator</strong>
+          </div>
+          <div class="branches">
+            <div class="branch" data-from="FrontDesk_Coordinator" data-to="State_Form_Specialist">
+              <span class="agent"><span class="role">Specialist</span><strong>Form state</strong></span>
+              <span class="tool" data-from="State_Form_Specialist" data-to="set_quantity_input">Set quantity</span>
+            </div>
+            <div class="branch" data-from="FrontDesk_Coordinator" data-to="Critical_Action_Specialist">
+              <span class="agent"><span class="role">Specialist</span><strong>Critical actions</strong></span>
+              <span class="tool" data-from="Critical_Action_Specialist" data-to="exec_submit_purchase_checkout">Submit checkout</span>
+            </div>
+          </div>
+        </div>
+        <p class="figure-note">Two paths from the VoltEdge hardware store network.</p>
+      </figure>
+    </section>
+    <section class="workflow" id="workflow" aria-labelledby="workflow-title" tabindex="-1">
+      <h2 id="workflow-title">From HTML to a standalone website</h2>
+      <ol class="steps">
+        <li>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18"/></svg>
+          <h3>Import HTML</h3><p>Open your own file or a sample. Inspect the controls discovered in the page.</p>
+        </li>
+        <li>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="5" rx="1"/><rect x="2" y="17" width="6" height="5" rx="1"/><rect x="16" y="17" width="6" height="5" rx="1"/><path d="M12 7v5M5 17v-5h14v5"/></svg>
+          <h3>Configure agents</h3><p>Review risks, authorize tools and inspect how the generated agents delegate work.</p>
+        </li>
+        <li>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 7 10-5 10 5v11l-10 5-10-5zm0 0 10 5 10-5m-10 5v11M7 4.5l10 5"/></svg>
+          <h3>Export a website</h3><p>Download the standalone ZIP with the network, runtime and files to host yourself.</p>
+        </li>
+      </ol>
+    </section>
+  </main>
+</body>
+</html>

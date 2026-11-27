@@ -1,0 +1,27 @@
+<div id="authorizedVoltEdgeHost">
+  <div class="store-portal" id="techStoreRoot">
+    <h2>Configure hardware</h2>
+    <p>Configure developer workstations and open-source AI inference hardware.</p>
+    <form id="hardwareOrderForm">
+      <label for="productSelect">Hardware SKU</label>
+      <select id="productSelect" name="sku" data-state-bind="cart.sku">
+        <option value="Otari Local Router Box ($299)">Otari Local Router Box ($299)</option>
+        <option value="AI Workstation GPU 24GB ($1,199)">AI Workstation GPU 24GB ($1,199)</option>
+        <option value="Zero-Trust Hardware Security Key ($59)">Zero-Trust Hardware Security Key ($59)</option>
+      </select>
+
+      <label for="quantityInput">Unit Quantity</label>
+      <input type="number" id="quantityInput" name="quantity" value="1" min="1" max="20" data-state-bind="cart.quantity">
+
+      <label for="promoCodeInput">Discount / Partner Code</label>
+      <input type="text" id="promoCodeInput" name="promoCode" placeholder="e.g. OPENWEB26" value="" data-state-bind="cart.promo">
+
+      <button type="button" id="recalcCartBtn" data-action="recalculate_quote">Update Cart Quote</button>
+      <button type="button" id="checkoutOrderBtn" data-critical="submit_purchase_checkout">Authorize demo checkout</button>
+    </form>
+    <ol id="demoCheckoutLog" aria-label="Local checkout simulations" aria-live="polite"></ol>
+    <div class="preview-state-banner" id="livePreviewStatus">
+      Cart: 1x Otari Local Router Box ($299) | Promo: None | Total: $299.00
+    </div>
+  </div>
+</div>

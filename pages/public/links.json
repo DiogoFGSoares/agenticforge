@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "networks": {
+    "voltedge_hardware_store": {
+      "worldwide_agentic_web_peer": "https://worldwideagenticweb.org/"
+    }
+  }
+}

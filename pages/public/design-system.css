@@ -1,0 +1,58 @@
+:root {
+  color-scheme: dark;
+  --bg: #0B1210;
+  --surface: #14221D;
+  --ink: #EEF6F1;
+  --brand: #42D99A;
+  --brand-ink: #092317;
+  --muted: #A5B8AE;
+  --surface-elevated: #1C2E26;
+  --surface-code: #09100D;
+  --border: #395147;
+  --border-subtle: #293B32;
+  --accent: var(--brand);
+  --radius: 12px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --font: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+:focus-visible {
+  outline: 3px solid var(--brand);
+  outline-offset: 3px;
+}
+
+/* The same interlocking frame marks the entrance and the Studio. */
+.forge-mark {
+  display: inline-block;
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  color: var(--brand);
+}
+.forge-mark::before, .forge-mark::after {
+  content: "";
+  position: absolute;
+  width: 19px;
+  height: 20px;
+  border: 3px solid currentColor;
+  box-sizing: border-box;
+  transform: skewY(-22deg);
+}
+.forge-mark::before { left: 2px; top: 9px; }
+.forge-mark::after { right: 2px; top: 3px; background: var(--bg); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}

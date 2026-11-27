@@ -1,0 +1,91 @@
+.configure {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-6);
+  padding: clamp(16px, 3vw, 40px);
+  background: var(--surface);
+}
+.configure [hidden] { display: none !important; }
+.configure h2, .configure h3, .configure p, .configure dl, .configure dd { margin: 0; }
+.configure h2 { font-size: clamp(30px,3.1vw,48px); font-weight: 650; line-height: 1.1; letter-spacing: -.055em; }
+.configure h3 { font-size: 20px; font-weight: 620; letter-spacing: -.035em; }
+.configure-head, .config-titlebar, .router-area { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-4); }
+.configure-head { padding-bottom: var(--space-4); border-bottom: 1px solid var(--border); }
+.configure-head nav, .graph-switch { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.configure-head a, .review-config-link { text-underline-offset: 4px; }
+.configure-head a { color: var(--ink); font-size: 13px; padding: 5px 4px; }
+.review-config-link { color: #145338; }
+.configure :is(a,button,input,textarea,select,summary,[tabindex]):focus-visible { outline: 3px solid var(--brand) !important; outline-offset: 2px; }
+.network-area, .config-card, .configure #publicationIntegrations { min-width: 0; padding: var(--space-6); background: var(--bg); border: 1px solid var(--border-subtle); border-radius: var(--radius); }
+.network-area, .config-card { display: grid; align-content: start; gap: var(--space-4); }
+.config-titlebar p, .config-card p, #publicationIntegrations > p { color: var(--muted); font-size: 14px; }
+.configure :is(p,dd,code,output,strong,.p1-kpi-val) { overflow-wrap: anywhere; }
+.graph-switch { padding: 4px; border: 1px solid var(--border); border-radius: 9px; gap: 2px; }
+.graph-switch .chip-btn { min-height: 32px; background: transparent; border: 0; font-size: 12px; }
+.graph-switch .chip-btn.active { background: var(--surface-elevated); color: var(--brand); }
+.graph-workspace { display: grid; grid-template-columns: minmax(0,2.2fr) minmax(235px,.85fr); gap: var(--space-4); align-items: start; }
+.graph-canvas {
+  min-width: 0; padding: var(--space-4); background-color: #102019;
+  background-image: radial-gradient(#304a3b 1px, transparent 1px);
+  background-size: 15px 15px; border: 1px solid var(--border); border-radius: var(--radius);
+}
+.graph-canvas svg { display: block; width: 100%; height: auto !important; max-height: 68vh; }
+.graph-canvas [data-from] { stroke: #7f9b8d; stroke-width: 1.35px; }
+.graph-canvas [data-delegation] { stroke: var(--brand); stroke-width: 1.8px; }
+.graph-canvas marker path { fill: #abcfba; }
+.graph-canvas [data-name] { cursor: pointer; }
+.graph-canvas [data-name] rect { fill: #13251b; stroke: #618475; }
+.graph-canvas [data-kind="agent"] rect { fill: #1a3627; stroke: #62a681; }
+.graph-canvas [data-name][aria-pressed="true"] rect { fill: #214632; stroke: var(--brand); stroke-width: 2px; }
+.graph-canvas [data-name]:focus-visible { outline: none !important; }
+.graph-canvas [data-name]:focus-visible rect { stroke: var(--ink); stroke-width: 3px; }
+.graph-canvas [data-name] text { fill: var(--ink); }
+.graph-canvas [data-name] text:last-child { fill: #afc7b8; }
+.config-inspector { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.configure summary { cursor: pointer; font-weight: 600; }
+.config-inspector summary { padding: var(--space-4); font-size: 15px; }
+.inspector-content { display: grid; gap: 10px; padding: 0 var(--space-4) var(--space-4); }
+#agentInspRoleBadge { font: 12px/1.4 var(--mono); color: var(--brand); }
+#agentInspName { font-size: 17px; letter-spacing: -.025em; }
+.inspector-content dt { margin: 12px 0 3px; color: var(--muted); font-weight: 600; }
+.inspector-content dd { white-space: pre-line; }
+.network-metrics.p1-kpi-strip { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.network-metrics .p1-kpi-card { padding: var(--space-3); }
+.config-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-4); }
+.configure .config-card > details, .configure #publicationIntegrations[open] > .config-grid { margin-top: var(--space-2); }
+.config-card label { display: grid; gap: 5px; margin-block: 8px; }
+.config-card input:not([type="checkbox"]), .config-card textarea, .config-card select {
+  width: 100%; min-width: 0; max-width: 100%; padding: 8px; border: 1px solid #506b5e;
+  border-radius: 6px; color: var(--ink); background: var(--surface); font: inherit;
+}
+.config-card button { cursor: pointer; }
+.configure :is(#fieldReviewRows,#publisherReviewPanel) button {
+  min-height: 32px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 6px;
+  font: 600 13px var(--font); color: var(--ink); background: var(--surface-elevated);
+}
+.configure [data-review-write][aria-pressed="true"] { color: var(--brand); }
+.configure #fieldReviewRows > div { padding: 8px 0; border-bottom: 1px solid var(--border-subtle); }
+.configure #fieldReviewRows label { display: block; }
+.config-card button:disabled { cursor: default; opacity: .6; }
+.configure #publicationIntegrations > :is(p,output) { display: block; margin-top: 12px; }
+.configure #publicationIntegrations > summary { font-size: 17px; }
+.configure .router-area { display: flex; }
+.configure output:empty { display: none; }
+.configure .artifacts .code-area { min-height: 200px; }
+.ide-workspace > .right-column { grid-column: 1 / -1; }
+@media (min-width: 1100px) {
+  .ide-workspace > .right-column { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); align-items: start; }
+}
+@media (max-width: 960px) {
+  .graph-workspace { grid-template-columns: minmax(0,1fr); }
+}
+@media (max-width: 600px) {
+  .configure { padding: var(--space-3); gap: var(--space-3); }
+  .network-area, .config-card, .configure #publicationIntegrations, .graph-canvas { padding: var(--space-3); }
+  .config-grid { grid-template-columns: minmax(0,1fr); }
+  .network-metrics.p1-kpi-strip { grid-template-columns: 1fr; }
+  .graph-canvas svg { max-height: none; }
+  .graph-canvas [data-name] text { font-size: 16px; }
+  .graph-canvas [data-name] text:last-child { font-size: 13px; }
+  .graph-canvas [data-from] { display: none; }
+}
