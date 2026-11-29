@@ -123,6 +123,82 @@ test("model delegates with a fresh specialist history and receives the specialis
   assert.equal(result.trace.at(-1).agent, front);
 });
 
+// No network transport: the real executor and JSON adapter consume scripted model replies.
+test("VoltEdge JSON returns a delegated observation on the eighth shared step", async () => {
+  const f = await fixture([
+    calls(call(worker, { inquiry: "Read the quantity" }, "handoff")),
+    calls(call("getPageState", {}, "read")),
+    request => {
+      const result = request.messages.at(-1);
+      assert.equal(result.tool_call_id, "read");
+      return answer("Quantity: " + JSON.parse(result.content).quantity);
+    },
+    request => {
+      const result = request.messages.at(-1);
+      assert.equal(result.tool_call_id, "handoff");
+      return answer(JSON.parse(result.content));
+    }
+  ], { profile: { model: "openrouter/free" } });
+  const result = await f.run({ stream: false });
+  assert.equal(result.content, "Quantity: 3");
+  assert.deepEqual(result.trace.filter(e => e.type === "llm.requested").map(e => e.agent), [front, worker, worker, front]);
+  const b = result.budget;
+  assert.deepEqual([b.agent_entries, b.delegations, b.tool_calls, b.llm_calls, b.remote_calls], [2, 1, 1, 4, 4]);
+  assert.deepEqual([b.invocations, b.step_limit, b.agent_invocations, b.agent_limit], [8, 8, 6, 8]);
+  assert.equal(f.requests.length, 4);
+  assert.ok(f.requests.every(r => r.model === "openrouter/free" && !r.stream));
+});
+
+for (const frontReadsFirst of [true, false]) {
+  const blockedOperation = frontReadsFirst ? "router.post" : "tool.dispatch";
+  test("VoltEdge JSON stops at eight steps before " + blockedOperation, async () => {
+    const steps = [
+      calls(call(worker, { inquiry: "Read quantity" }, "handoff")),
+      calls(call("getPageState", {}, "specialist_read"))
+    ];
+    if (frontReadsFirst) steps.unshift(calls(call("getPageState", {}, "front_read")));
+    else steps.push(answer("Quantity: 3"), calls(call("getPageState", {}, "front_read")));
+    const f = await fixture(steps, { profile: { model: "openrouter/free" } });
+    await assert.rejects(f.run({ stream: false }), error => {
+      assert.equal(error.code, "BUDGET_EXCEEDED");
+      const last = error.trace.at(-1);
+      assert.equal(last.type, "loop.failed");
+      assert.deepEqual(last.blocked, { operation: blockedOperation, metric: "execution_steps", consumed: 8, limit: 8, reason: error.code });
+      assert.equal(last.agent, frontReadsFirst ? worker : front);
+      assert.equal(last.budget.tool_calls, frontReadsFirst ? 2 : 1);
+      assert.equal(last.budget.llm_calls, steps.length);
+      assert.equal(f.requests.length, steps.length);
+      assert.equal(error.trace.filter(e => e.type === "llm.requested").length, f.requests.length);
+      return true;
+    });
+  });
+}
+
+for (const complete of [false, true]) test("SSE tool dispatch waits for DONE: " + (complete ? "complete" : "truncated"), async () => {
+  let controller, pulls = 0, runs = 0;
+  const {promise: awaitingMarker, resolve: signalWaiting} = Promise.withResolvers();
+  const encoder = new TextEncoder();
+  const trailer = 'data: {"choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"tool_calls"}],"usage":{"total_tokens":23}}\r\n\r\n';
+  const body = new ReadableStream({pull(source) {
+    controller = source;
+    if (++pulls === 1) source.enqueue(encoder.encode(splitCall("getPageState").join("") + trailer));
+    else signalWaiting();
+  }}, {highWaterMark: 0});
+  const f = await fixture([new Response(body, {headers:{"Content-Type":"text/event-stream"}}),
+    streamResponse(frame({content:"Read confirmed"}, "stop") + end)], {
+    registry: new Map([["getPageState", {effect:"read_only", handler() { runs++; return {}; }}]])
+  });
+  const run = f.run({stream:true});
+  await awaitingMarker;
+  assert.equal(runs, 0);
+  if (complete) controller.enqueue(encoder.encode(end));
+  controller.close();
+  if (complete) assert.equal((await run).content, "Read confirmed");
+  else await fails(run, "STREAM_TRUNCATED");
+  assert.equal(runs, complete ? 1 : 0);
+  assert.equal(f.requests.length, complete ? 2 : 1);
+});
+
 test("stream validates a batch then returns both local and delegated results to the same caller", async () => {
   const replies = [streamResponse(frame({ tool_calls: [
     { index: 0, ...call("getPageState", {}, "read") }, { index: 1, ...call(worker, { inquiry: "Read" }, "delegate") }

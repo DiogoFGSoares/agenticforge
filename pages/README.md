@@ -1,6 +1,10 @@
 # AgenticForge on GitHub Pages
 
-`public/` is the complete site. It contains the 51 public assets reviewed in Task 42. Only the two HTML entry pages were adapted for Pages. The source snapshot is `studio-redesign-rc.1`, with the local MCP declarations removed from the publication copy. An unconfigured project shows **MCP · NOT CONFIGURED**.
+`public/` contains the 51 reviewed assets for the static site. The distribution builds on `studio-redesign-rc.1` and includes the guided wizard and the OpenRouter streaming and receipt-completion fixes. The publication copy omits the development MCP declarations. An unconfigured project shows **MCP · NOT CONFIGURED**.
+
+## Local release evidence
+
+In Task 55 the local VoltEdge Studio used `openrouter/free` with SSE. The coordinator read the page and delegated to the form specialist. The authorized quantity write changed the observed value from 1 to 2. The single receipt recorded `verified_success`. The trace ended with `loop.receipt_finalized` and `loop.completed`, and the Studio displayed **Runtime receipt** as the sender. The router counter showed 3 of 5 calls. The trace accounts for all 8 execution steps. The 20-second limit was configured, but elapsed time was not recorded. The real run covered the local origin.
 
 ## Verify and publish
 

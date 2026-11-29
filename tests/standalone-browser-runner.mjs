@@ -42,9 +42,11 @@ const interoperability = process.argv.includes("--interop") ? createExportPeerHt
 const mimes = { ".html": "text/html", ".css": "text/css", ".json": "application/json", ".js": "text/javascript", ".mjs": "text/javascript" };
 function pageGuideReply(body, res) {
   const delegate = "Page_State_Specialist", id = "page_handoff";
-  assert.deepEqual(body.tools.map(t => t.function.name), [delegate]);
   const last = body.messages.at(-1);
   const returned = last.role === "tool";
+  // A reserved final inference may only summarize the delegation result.
+  if (!returned || body.tools !== undefined)
+    assert.deepEqual(body.tools.map(t => t.function.name), [delegate]);
   const answer = returned ? JSON.parse(last.content) : null;
   if (returned) {
     assert.equal(last.tool_call_id, body.stream ? "call_" + id : id);

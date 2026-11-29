@@ -1,13 +1,16 @@
 // Decode one Chat Completions choice. No delta from this module can dispatch a
 // tool. Its completed envelope goes through the adapter's normal validator.
 export async function readChatStream(response, { signal, checkActive, fail, maxBytes, stats, onTextDelta, onProgress }) {
-  if (response.headers?.get("content-type")?.split(";")[0].trim().toLowerCase() !== "text/event-stream"
-    || typeof response.body?.getReader !== "function") fail("STREAM_UNSUPPORTED", "Expected an SSE response body.");
+  const mime = response.headers?.get("content-type")?.split(";")[0].trim().toLowerCase();
+  const jsonResponse = mime === "application/json";
+  if ((!jsonResponse && mime !== "text/event-stream") || typeof response.body?.getReader !== "function")
+    fail("STREAM_UNSUPPORTED", "Expected an SSE response body.");
   const invalid = () => fail("INVALID_STREAM", "Invalid Chat Completions stream.");
   const tooLarge = () => fail("STREAM_LIMIT_EXCEEDED", "Inference stream exceeded a size or event limit.");
   const record = v => v !== null && typeof v === "object" && !Array.isArray(v);
   const calls = new Map();
   let content = "", finish = null, usage, model, completionId;
+  let receivedTrailer = false;
   let line = "", fields = [], eventType = "", eventSize = 0, afterCR = false, done = false;
 
   function appendPart(target, key, part, limit) {
@@ -61,10 +64,21 @@ export async function readChatStream(response, { signal, checkActive, fail, maxB
     if (++stats.events > 4096) tooLarge();
     if (chunk.model !== undefined) model = chunk.model;
     if (chunk.usage != null) usage = chunk.usage;
-    if (!chunk.choices.length && finish && record(chunk.usage)) return;
     const choice = chunk.choices[0];
-    if (finish || chunk.choices.length !== 1 || !record(choice) || choice.index !== 0 || !record(choice.delta)) invalid();
+    if (finish) {
+      if (receivedTrailer || !record(chunk.usage)) invalid();
+      receivedTrailer = true;
+      if (!chunk.choices.length) return;
+      // OpenRouter repeats the terminal choice on its usage-only frame.
+      if (choice?.finish_reason !== finish) invalid();
+    }
+    if (chunk.choices.length !== 1 || !record(choice) || choice.index !== 0 || !record(choice.delta)) invalid();
     const delta = choice.delta;
+    if (receivedTrailer) {
+      if (!Object.entries(delta).every(([key, value]) => value === null ||
+        (key === "role" && value === "assistant") || (key === "content" && value === ""))) invalid();
+      return;
+    }
     if ((delta.role != null && delta.role !== "assistant") || delta.function_call != null || delta.refusal != null) invalid();
     if (delta.tool_calls != null) readCalls(delta.tool_calls);
     if (delta.content != null) {
@@ -121,6 +135,7 @@ export async function readChatStream(response, { signal, checkActive, fail, maxB
   const reader = response.body.getReader();
   const cancel = () => { void reader.cancel().catch(() => {}); };
   signal.addEventListener("abort", cancel, { once: true });
+  let jsonBody = "";
   try {
     while (!done) {
       checkActive();
@@ -134,7 +149,18 @@ export async function readChatStream(response, { signal, checkActive, fail, maxB
         if (stats.bytes > maxBytes) tooLarge();
       }
       let text;
-      try { text = decoder.decode(part.value, { stream: !part.done }); } catch { invalid(); }
+      try { text = decoder.decode(part.value, { stream: !part.done }); } catch {
+        if (jsonResponse) fail("INVALID_JSON_RESPONSE", "Invalid router JSON response.");
+        invalid();
+      }
+      if (jsonResponse) {
+        jsonBody += text;
+        if (!part.done) continue;
+        let envelope;
+        try { envelope = JSON.parse(jsonBody); } catch { fail("INVALID_JSON_RESPONSE", "Invalid router JSON response."); }
+        if (record(envelope?.error)) fail("ROUTER_JSON_ERROR", "The router returned a JSON error instead of a stream.");
+        fail("STREAM_UNSUPPORTED", "Expected SSE but received JSON.");
+      }
       feed(text);
       if (part.done && !done) fail("STREAM_TRUNCATED", "Connection ended before the SSE completion marker.");
     }

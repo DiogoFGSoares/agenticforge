@@ -26,6 +26,50 @@ const tool = (index, id, name, args) => ({ index, id, type: "function", function
 const calls = (...parts) => frame({ tool_calls: parts });
 const terminal = frame({}, "tool_calls") + end;
 
+function usageTrailer(reason, delta = { role: "assistant", content: "" }) {
+  return "data: " + JSON.stringify({ id: "mock-completion", object: "chat.completion.chunk",
+    choices: [{ index: 0, delta, finish_reason: reason, native_finish_reason: reason }],
+    usage: { total_tokens: 23 } }) + "\r\n\r\n";
+}
+
+for (const reason of ["stop", "tool_calls"]) test("OpenRouter accounting trailer after " + reason, async () => {
+  const payload = reason === "stop" ? frame({ content: "Preço €" }) :
+    calls(tool(0, "read_1", "getPage", "{")) + calls({ index: 0, function: { name: "State", arguments: "}" } });
+  const wire = ": OPENROUTER PROCESSING\r\n\r\n" + payload + frame({}, reason) + usageTrailer(reason) + end;
+  const f = setup(() => sse(Array.from(encoder.encode(wire), byte => Uint8Array.of(byte))));
+  const r = await f.run();
+  assert.equal(r.finish_reason, reason);
+  assert.equal(r.usage.total_tokens, 23);
+  if (reason === "stop") assert.equal(r.content, "Preço €");
+  else assert.deepEqual(r.tool_calls.map(c => [c.id, c.function.name, c.function.arguments]), [["read_1","getPageState",{}]]);
+});
+
+for (const [name, trailer, code] of [
+  ["changed finish", usageTrailer("stop") + end, "INVALID_STREAM"],
+  ["late text", usageTrailer("tool_calls", { content:"extra" }) + end, "INVALID_STREAM"],
+  ["late arguments", usageTrailer("tool_calls", { tool_calls:[tool(0,"x","read","{}")] }) + end, "INVALID_STREAM"],
+  ["missing DONE", usageTrailer("tool_calls"), "STREAM_TRUNCATED"],
+  ["mid-stream error", 'data: {"error":{"code":502,"message":"T13_PRIVATE_FAILURE"},"choices":[{"index":0,"delta":{},"finish_reason":"error"}]}\n\n' + end, "STREAM_PROVIDER_ERROR"]
+]) test("OpenRouter rejects " + name + " after fragmented tools", async () => {
+  const f = setup(() => sse([calls(tool(0,"a","read","{")),calls({index:0,function:{arguments:"}"}}),frame({},"tool_calls"),trailer]));
+  await assert.rejects(f.run(), {code});
+  assert.ok(!f.adapter.getTrace().some(e=>e.type==="llm.stream.tool_call.completed"));
+  assert.doesNotMatch(JSON.stringify(f.adapter.getTrace()),/T13_PRIVATE/);
+});
+
+for (const [label, body, code] of [
+  ["provider envelope", '{"error":{"code":502,"message":"T13_PRIVATE_FAILURE"}}', "ROUTER_JSON_ERROR"],
+  ["malformed JSON", "{", "INVALID_JSON_RESPONSE"],
+  ["normal completion", '{"choices":[]}', "STREAM_UNSUPPORTED"],
+  ["oversized JSON", " ".repeat(1_000_001), "STREAM_LIMIT_EXCEEDED"]
+]) test("stream distinguishes non-SSE JSON " + label, async () => {
+  const f = setup(() => new Response(body, { headers:{"Content-Type":"application/json; charset=utf-8"} }));
+  await assert.rejects(f.run(), {code});
+  assert.equal(f.requests.length,1);
+  assert.deepEqual(f.partial,[]);
+  assert.doesNotMatch(JSON.stringify(f.adapter.getTrace()),/T13_PRIVATE/);
+});
+
 test("stream decodes byte-wise UTF-8, split CRLF, multiple frames, comments, usage and multiline data", async () => {
   const text = frame({ role: "assistant", content: "Preço € " }).replace(',"choices"', ',\r\ndata: "choices"');
   const usage = 'data: {"choices":[],"usage":{"total_tokens":7}}\r\n\r\n';

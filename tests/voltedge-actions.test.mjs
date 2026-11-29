@@ -530,6 +530,84 @@ for (const approved of [true, false]) test("streamed reversible write honours co
   assert.equal(reviews, 1); assert.equal(requests, approved ? 4 : 2); assert.equal(f.qty.value, approved ? "2" : "1");
 });
 
+for (const stream of [false, true]) {
+  for (const scenario of ["approve", "decline", "unknown", "pre-read", "reserve", "before-write"]) {
+    test(`delegated quantity change · ${stream ? "SSE" : "JSON"} · ${scenario}`, async () => {
+      const f = await setup();
+      f.session.close();
+      let reviews = 0, requests = 0;
+      if (scenario === "unknown") f.qty.dispatchEvent = () => { throw Error("Observation interrupted"); };
+      const endpoint = "https://mock.invalid/chat";
+      const adapter = createLlmAdapter({ async fetchImpl(url, options) {
+        requests++;
+        const { messages, tools } = JSON.parse(options.body);
+        const last = messages.at(-1);
+        const specialist = messages[0].content.startsWith("Active agent: " + worker);
+        let name, args, content;
+        if (last.role === "user" && scenario === "pre-read" && !specialist) {
+          name = "getPageState"; args = {};
+        } else if (!specialist && (last.role === "user" || last.tool_call_id === "getPageState")) {
+          name = worker; args = { inquiry: "Set the quantity to 2" };
+        } else if (specialist && last.role === "user") {
+          name = quantity; args = { value: "2" };
+        } else if (specialist) {
+          const receipt = JSON.parse(last.content);
+          assert.equal(receipt.final_state, "verified_success");
+          content = "Verified quantity: " + receipt.evidence.quantity;
+        } else {
+          assert.equal(tools, undefined, "last available coordinator turn is reserved for text");
+          content = JSON.parse(last.content);
+          if (scenario === "reserve") {
+            assert.match(content, /verified_success.*quantity: 2/);
+            content = "Coordinator confirms two units.";
+          }
+        }
+        const finish_reason = name ? "tool_calls" : "stop";
+        const tool_calls = name && [{ id: name, type: "function", function: { name, arguments: JSON.stringify(args) } }];
+        if (stream) return streamResponse(frame(name ? { tool_calls: [{ index: 0, ...tool_calls[0] }] } : { content }, finish_reason) + end);
+        return Response.json({ choices: [{ message: { role: "assistant", content: content ?? null, ...(name && { tool_calls }) }, finish_reason }] });
+      } });
+      const run = runAgentLoop({ validatedNetwork: f.network, toolRegistry: f.toolRegistry, stream, adapter,
+        inquiry: "Set the quantity to 2", config: { endpoint, model: "fixture", provider: "local" },
+        authorization: adapter.authorizeDestination({ endpoint, userApproved: true, allowSensitiveContent: true,
+          maxRequests: scenario === "reserve" ? 3 : scenario === "before-write" ? 1 : 5 }),
+        confirmAction(req) { reviews++; return scenario === "decline" ? null : req.approve(); } });
+      if (["approve", "reserve", "pre-read"].includes(scenario)) {
+        const result = await run;
+        if (scenario === "pre-read") {
+          assert.equal(result.sender, "Runtime receipt");
+          assert.equal(result.content, "Runtime receipt (verified_success): set_quantity_input. Observed quantity: 2.");
+          assert.equal(result.trace.at(-2).type, "loop.receipt_finalized");
+          assert.equal(result.trace.at(-2).request_id, result.receipts[0].request_id);
+        } else {
+          assert.equal(result.sender, undefined);
+          assert.equal(result.content, scenario === "reserve" ? "Coordinator confirms two units." : "Verified quantity: 2");
+        }
+        assert.equal(result.iterations, requests);
+        assert.equal(result.budget.llm_calls, requests);
+        assert.equal(result.trace.filter(e => e.type === "llm.requested").length, requests);
+        assert.equal(result.trace.filter(e => e.type === "llm.stream.started").length, stream ? requests : 0);
+        assert.equal(result.trace.filter(e => e.type === "tool.completed" && e.tool === quantity).length, 1);
+        assert.equal(result.invocations, scenario === "reserve" ? 7 : 8);
+        assert.equal(result.receipts.length, 1);
+        assert.equal(result.receipts[0].final_state, "verified_success");
+      } else await assert.rejects(run, error => {
+        if (scenario === "before-write") {
+          assert.equal(error.code, "GRANT_EXHAUSTED");
+          assert.equal(error.receipts.length, 0);
+        } else {
+          assert.equal(error.code, scenario === "unknown" ? "ACTION_OUTCOME_UNKNOWN" : "CONSENT_DENIED");
+          assert.equal(error.receipts[0].final_state, scenario === "unknown" ? "unknown" : "confirmed_failure");
+        }
+        return true;
+      });
+      assert.equal(reviews, scenario === "before-write" ? 0 : 1);
+      assert.equal(f.qty.value, ["decline", "before-write"].includes(scenario) ? "1" : "2");
+      assert.equal(requests, {approve:4, decline:2, unknown:2, "pre-read":3, reserve:3, "before-write":1}[scenario]);
+    });
+  }
+}
+
 test("checkout blocks a downgraded catalog effect, missing human confirmation or low risk before a run", async () => {
   for (const delta of [{ effect: "read_only" }, { requires_user_confirmation: false }, { mutation_risk_score: 0.2 }]) {
     await assert.rejects(checkoutFixture({ edit(name, json) {

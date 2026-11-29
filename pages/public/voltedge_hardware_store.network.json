@@ -42,7 +42,7 @@
           ]
         }
       },
-      "instructions": "Always call getPageState first. Delegate non-destructive form updates (R < 0.65) to State_Form_Specialist, high-risk writes (R >= 0.65) to Critical_Action_Specialist, and cross-site inquiries to worldwide_agentic_web_peer.",
+      "instructions": "Use getPageState when the request depends on the current form state. Delegate explicit non-destructive form updates (R < 0.65) directly to State_Form_Specialist, high-risk writes (R >= 0.65) to Critical_Action_Specialist, and cross-site inquiries to worldwide_agentic_web_peer.",
       "tools": [
         "State_Form_Specialist",
         "Critical_Action_Specialist",
