@@ -27,6 +27,7 @@
         <label><input id="requiresKey" type="checkbox"> Require a key for this router</label>
         <label><input id="stream" type="checkbox" checked> Stream the response (SSE)</label>
         <button id="saveRouter" type="button">Save settings</button>
+        <label>Diagnostic mode <select id="routerDiagnosticMode"><option value="fail-fast">Fail-fast (stop on first failure)</option><option value="full">Full diagnostic</option></select></label>
         <button id="checkRouter" type="button">Check router capabilities</button>
         </fieldset>
         <output id="settingsFeedback" aria-live="polite"></output>

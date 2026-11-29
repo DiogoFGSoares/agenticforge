@@ -12,6 +12,8 @@ const probes = [
 
 export function diagnosticConsent(review) {
   return "Model: " + review.model + "\nUp to " + review.maxRequests + " potentially billable POSTs, up to 64 output tokens each." +
+    (review.mode === "fail-fast" ? "\nFail-fast: stop at the first failed or unconfirmed probe." :
+      "\nFull diagnostic: SSE may still be tested after a tool-calling incompatibility.") +
     "\nFixed public probes: JSON text, one inert function call, and SSE text. No page content is sent." +
     "\nAttach BYOK credential: " + (review.attachKey ? "yes" : "no");
 }
@@ -34,9 +36,13 @@ function matchesProbe(key, result) {
 
 // Only status codes and feature observations leave this function. Each invocation owns
 // its adapter and its grant, so unrelated runs cannot contribute HTTP evidence.
-export async function diagnoseRouter({ config, approve, signal, fetchImpl }) {
+export async function diagnoseRouter({ config, approve, signal, fetchImpl, mode = "full" }) {
   const report = { endpoint: "NOT TESTED", model: "NOT TESTED", tools: "NOT TESTED", stream: "NOT TESTED", http: {}, reason: "" };
   const profile = { ...config };
+  if (mode !== "fail-fast" && mode !== "full") {
+    report.reason = "INVALID_DIAGNOSTIC_MODE";
+    return report;
+  }
   if (!profile.endpoint || !profile.model?.trim() || !profile.provider?.trim()) {
     report.reason = "INCOMPLETE_CONFIGURATION";
     return report;
@@ -48,7 +54,7 @@ export async function diagnoseRouter({ config, approve, signal, fetchImpl }) {
   let run;
   try {
     const endpoint = validateLlmEndpoint(profile.endpoint).href;
-    if (signal.aborted || !await approve({endpoint, model:profile.model, attachKey:!!profile.apiKey, maxRequests:probes.length}, signal) || signal.aborted) {
+    if (signal.aborted || !await approve({endpoint, model:profile.model, attachKey:!!profile.apiKey, maxRequests:probes.length, mode}, signal) || signal.aborted) {
       report.reason = signal.aborted ? "CANCELLED" : "CONSENT_DENIED";
       return report;
     }
@@ -63,12 +69,16 @@ export async function diagnoseRouter({ config, approve, signal, fetchImpl }) {
         const result = await run.infer({messages:[{role:"user",content:probe.prompt}], tools:probe.tools,
           stream:probe.stream ?? false, maxTokens:64, timeoutMs:20000, signal});
         report[probe.key] = matchesProbe(probe.key, result) ? "CONFIRMED" : "NOT DEMONSTRATED";
+        if (mode === "fail-fast" && report[probe.key] !== "CONFIRMED") {
+          report.reason = probe.key.toUpperCase() + "_NOT_DEMONSTRATED";
+          break;
+        }
       } catch (error) {
         const code = error instanceof LlmAdapterError ? error.code : "DIAGNOSTIC_ERROR";
         report[probe.key] = "INCONCLUSIVE (" + code + ")";
         errorStatus = error.details?.status;
         // A rejected tool parameter must not decide whether a separate text SSE request works.
-        if (probe.key === "tools" && ([400,422].includes(errorStatus) || error.phase === "response")) continue;
+        if (mode === "full" && probe.key === "tools" && ([400,422].includes(errorStatus) || error.phase === "response")) continue;
         report.reason = code;
         break;
       } finally {

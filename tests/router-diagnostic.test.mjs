@@ -24,7 +24,7 @@ async function probe(replies, settings = {}) {
 test("consent covers one exact endpoint, fixed public probes and a bounded request count", async () => {
   const profile = {...config,apiKey:"synthetic-test-credential"};
   const {calls,result} = await probe([text,()=>tool(),sse],{config:profile,approve(review){
-    assert.deepEqual(review,{endpoint:config.endpoint,model:config.model,attachKey:true,maxRequests:3});return true;
+    assert.deepEqual(review,{endpoint:config.endpoint,model:config.model,attachKey:true,maxRequests:3,mode:"full"});return true;
   }});
   assert.deepEqual(result,{endpoint:"HTTP OBSERVED",model:"CONFIRMED",tools:"CONFIRMED",stream:"CONFIRMED",
     http:{model:200,tools:200,stream:200},reason:""});
@@ -67,6 +67,28 @@ for(const [label,reply,status] of [
 test("HTTP 200 with JSON cannot confirm SSE",async()=>{
   const {result}=await probe([text,()=>tool(),text]);
   assert.equal(result.stream,"INCONCLUSIVE (STREAM_UNSUPPORTED)");assert.equal(result.http.stream,200);
+});
+
+for (const [label, replies, reason, statuses] of [
+  ["first probe is unreachable", [() => { throw new TypeError("Failed to fetch"); }], "NETWORK_OR_CORS_ERROR", {}],
+  ["first probe is rate limited", [() => new Response(null,{status:429})], "RATE_LIMITED", {model:429}],
+  ["tool schema rejected", [text, () => new Response(null,{status:400})], "HTTP_ERROR", {model:200,tools:400}],
+  ["tool payload rejected", [text, () => new Response(null,{status:422})], "HTTP_ERROR", {model:200,tools:422}],
+  ["tool response malformed", [text, () => new Response("{")], "INVALID_JSON_RESPONSE", {model:200,tools:200}],
+  ["HTTP 200 without required tool", [text,text], "TOOLS_NOT_DEMONSTRATED", {model:200,tools:200}],
+  ["SSE receives ordinary JSON", [text,tool,text], "STREAM_UNSUPPORTED", {model:200,tools:200,stream:200}],
+  ["all three capabilities", [text,tool,sse], "", {model:200,tools:200,stream:200}]
+]) test("fail-fast: " + label, async () => {
+  const {calls,result} = await probe(replies.map(reply => () => reply()), {
+    mode:"fail-fast", approve(review) { assert.equal(review.mode,"fail-fast"); return true; }
+  });
+  assert.equal(calls.length,replies.length);
+  assert.deepEqual(calls.map(({body}) => body.stream ? "stream" : body.tools ? "tools" : "model"),
+    ["model","tools","stream"].slice(0,replies.length));
+  assert.equal(result.reason,reason);
+  assert.deepEqual(result.http,statuses);
+  for (const key of ["model","tools","stream"].slice(replies.length)) assert.equal(result[key],"NOT TESTED");
+  if (!reason) assert.deepEqual([result.model,result.tools,result.stream],Array(3).fill("CONFIRMED"));
 });
 test("cancelling an in-flight probe releases the transport and prevents other POSTs",async()=>{
   const controller=new AbortController();

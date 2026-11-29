@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; script-src 'self' 'sha256-9gAfjCoHFs8fDg98YhMzZuEdgNI/SjXKggwECakczjk=' 'sha256-CQxSHwz+oF5bPKtKKhWaZsszfeWTVBIE8WBA1yQKGVY='; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; frame-src 'self'; connect-src 'self' https:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; script-src 'self' 'sha256-9gAfjCoHFs8fDg98YhMzZuEdgNI/SjXKggwECakczjk=' 'sha256-4D5t4hn9YXdnFPicq3YWrQe2Hvz7LDMmYqgro3W8NBY='; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; frame-src 'self'; connect-src 'self' https:">
   <script>
     if (location.pathname.endsWith('/')) {
       location.replace('./welcome.html' + location.search + location.hash);
@@ -1432,6 +1432,7 @@
             </div>
             <div class="math-breakdown-row">
               <span><strong>Selected model:</strong> <code id="p4DiagModel" style="color:var(--accent);">—</code></span>
+              <label>Diagnostic mode <select id="routerDiagnosticMode"><option value="fail-fast">Fail-fast (stop on first failure)</option><option value="full">Full diagnostic</option></select></label>
               <button type="button" class="btn btn-primary btn-sm" id="p4PingRouterBtn">Check router capabilities</button>
               <button type="button" class="btn btn-secondary btn-sm" id="cancelRouterDiagnostic" hidden>Cancel check</button>
             </div>
@@ -2635,6 +2636,7 @@
       output.textContent = 'Preparing router checks…';
       try {
         const report = await diagnoseRouter({
+          mode: ui('routerDiagnosticMode').value,
           config: llmConfig, signal: controller.signal,
           approve: (review, signal) => confirmPeerContact({
             network: 'Router capability check', title: 'Authorize router diagnostic', url: review.endpoint,

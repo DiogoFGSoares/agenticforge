@@ -97,6 +97,7 @@ el("checkRouter").onclick = async () => {
   el("status").textContent = "Checking router capabilities…";
   try {
     routerReport = await diagnoseRouter({ config, signal: active.signal,
+      mode: el("routerDiagnosticMode").value,
       approve: (review, signal) => authorize(review.endpoint + "\n" + diagnosticConsent(review), signal, "Authorize router diagnostic") });
     showSettings(config);
     el("status").textContent = routerReport.reason || "Router check completed";
